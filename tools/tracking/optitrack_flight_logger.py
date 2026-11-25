@@ -133,6 +133,9 @@ class OptiTrackFlightLogger:
         telemetry_port: int = 12112,
         telemetry_host: str = "127.0.0.1",
         output_dir: str = "flight_logs",
+        auto_plot: bool = True,
+        open_3d: bool = False,
+        show_plots: bool = False,
     ):
         self.ot_port = ot_port
         self.ot_host = ot_host
@@ -140,6 +143,9 @@ class OptiTrackFlightLogger:
         self.up_axis = up_axis.lower()
         self.output_dir = Path(output_dir).resolve()
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        self.auto_plot = auto_plot
+        self.open_3d = open_3d
+        self.show_plots = show_plots
 
         self.running = True
         self.stopped = False
@@ -374,8 +380,27 @@ class OptiTrackFlightLogger:
         print(f"   • Plik CSV:       {self.csv_path} ({self.sample_count} próbek)")
         print(f"   • Metadane JSON:  {self.meta_path}")
         print(f"   • Średnia częst.: {avg_hz:.1f} Hz | Czas: {duration:.1f} s")
-        print(f"   • Uruchom analizę wykresów:")
-        print(f"     python3 plot_flight_data.py --csv {self.csv_path}")
+
+        if self.auto_plot and self.sample_count >= 2:
+            print("📊 Automatyczne generowanie wykresów PNG i 3D HTML...")
+            try:
+                script_dir = str(Path(__file__).resolve().parent)
+                if script_dir not in sys.path:
+                    sys.path.insert(0, script_dir)
+                import plot_flight_data
+                plot_flight_data.process_csv(
+                    self.csv_path,
+                    save_png=True,
+                    save_html=True,
+                    show=self.show_plots,
+                    open_html=self.open_3d,
+                )
+            except Exception as e:
+                print(f"⚠️ Nie udało się automatycznie wygenerować wykresów ({e}).")
+                print(f"   • Uruchom ręcznie: python3 plot_flight_data.py --csv {self.csv_path}")
+        else:
+            print(f"   • Uruchom analizę wykresów:")
+            print(f"     python3 plot_flight_data.py --csv {self.csv_path}")
         print("=" * 70)
 
 
@@ -388,6 +413,9 @@ def main():
     parser.add_argument("--telemetry-port", type=int, default=12112, help="Port UDP telemetrii z gesture_flight_controller (domyślnie 12112)")
     parser.add_argument("--telemetry-host", default="127.0.0.1", help="Interfejs nasłuchu telemetrii UDP (domyślnie 127.0.0.1 localhost)")
     parser.add_argument("--output-dir", default=str(Path(__file__).parent / "flight_logs"), help="Katalog zapisu plików CSV/JSON")
+    parser.add_argument("--no-plot", action="store_false", dest="auto_plot", default=True, help="Wyłącz automatyczne generowanie wykresów po zakończeniu")
+    parser.add_argument("--open-3d", action="store_true", help="Otwórz wygenerowany interaktywny wykres 3D HTML w przeglądarce po zakończeniu")
+    parser.add_argument("--show-plots", action="store_true", help="Wyświetl okna Matplotlib po zakończeniu")
     args = parser.parse_args()
 
     logger = OptiTrackFlightLogger(
@@ -398,6 +426,9 @@ def main():
         telemetry_port=args.telemetry_port,
         telemetry_host=args.telemetry_host,
         output_dir=args.output_dir,
+        auto_plot=args.auto_plot,
+        open_3d=args.open_3d,
+        show_plots=args.show_plots,
     )
 
     def _sig_handler(sig, frame):
