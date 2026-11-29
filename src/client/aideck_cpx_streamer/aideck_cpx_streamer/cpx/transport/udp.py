@@ -69,11 +69,11 @@ class UDPClientTransport(Transport):
     def is_connected(self):
         return self.socket != None
 
-    def connect(self, *, local_host: str = '0.0.0.0', local_port):
+    def connect(self, *, local_host: str = '0.0.0.0', local_port, remote_host: str = None):
         with self.cv:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             s.bind((local_host, local_port))
-            s.connect((self.remote_host, self.remote_port))
+            s.connect((remote_host or self.remote_host, self.remote_port))
             
             # self.log(f"UDP socket bound to {local_host}:{local_port} and "
             #     f"connected to {self.remote_host}:{self.remote_port}")

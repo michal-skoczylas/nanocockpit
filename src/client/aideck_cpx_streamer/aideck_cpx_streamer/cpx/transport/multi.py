@@ -81,7 +81,10 @@ class MultiClientTransport(Transport):
             if reset:
                 local_port = self.tcp_transport.local_port
                 self.udp_transport.disconnect()
-                self.udp_transport.connect(local_port=local_port)
+                self.udp_transport.connect(
+                    local_port=local_port,
+                    remote_host=self.tcp_transport.peer_host,
+                )
                 continue
 
             self.rx_queue.put(packet)

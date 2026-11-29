@@ -30,6 +30,9 @@ Użycie:
 """
 
 import os
+os.environ.setdefault("YOLO_OFFLINE", "1")
+os.environ.setdefault("ULTRALYTICS_AUTOINSTALL", "false")
+
 import sys
 import time
 import argparse
@@ -100,10 +103,13 @@ class DroneGestureDetector:
         conf_thresh: float = 0.35,
         device_str: str = "auto",
         smooth_frames: int = 5,
+        load_both: bool = True,
     ):
         self.mode = mode.lower()  # "binary" lub "all"
         self.conf_thresh = conf_thresh
         self.smooth_frames = smooth_frames
+        self._classifier_bin_path = classifier_bin_path
+        self._classifier_all_path = classifier_all_path
 
         # Dobór urządzenia
         if device_str == "auto":
@@ -125,13 +131,28 @@ class DroneGestureDetector:
         self.yolo_model = YOLO(str(yolo_path))
 
         # 2. Załadowanie klasyfikatorów ResNet
-        print(f"📦 [ResNet Binary] Ładowanie wag: {classifier_bin_path}")
-        self.model_bin = self._load_classifier(classifier_bin_path, num_classes=2)
         self.classes_bin = BINARY_CLASSES
-
-        print(f"📦 [ResNet All-8] Ładowanie wag: {classifier_all_path}")
-        self.model_all = self._load_classifier(classifier_all_path, num_classes=8)
         self.classes_all = ALL_CLASSES
+        if load_both:
+            if classifier_bin_path.resolve() == classifier_all_path.resolve():
+                print(f"📦 [ResNet] Ładowanie wspólnych wag: {classifier_all_path}")
+                shared_model = self._load_classifier(classifier_all_path, num_classes=8)
+                self.model_bin = shared_model
+                self.model_all = shared_model
+            else:
+                print(f"📦 [ResNet Binary] Ładowanie wag: {classifier_bin_path}")
+                self.model_bin = self._load_classifier(classifier_bin_path, num_classes=2)
+                print(f"📦 [ResNet All-8] Ładowanie wag: {classifier_all_path}")
+                self.model_all = self._load_classifier(classifier_all_path, num_classes=8)
+        else:
+            if self.mode == "binary":
+                print(f"📦 [ResNet Binary] Ładowanie wag: {classifier_bin_path}")
+                self.model_bin = self._load_classifier(classifier_bin_path, num_classes=2)
+                self.model_all = None
+            else:
+                print(f"📦 [ResNet All-8] Ładowanie wag: {classifier_all_path}")
+                self.model_all = self._load_classifier(classifier_all_path, num_classes=8)
+                self.model_bin = None
 
         # Transformacja wejściowa ImageNet
         self.transform = transforms.Compose([
@@ -178,6 +199,12 @@ class DroneGestureDetector:
     def toggle_mode(self) -> str:
         """Przełącza w locie tryb pracy: binary <-> all."""
         self.mode = "all" if self.mode == "binary" else "binary"
+        if self.mode == "binary" and self.model_bin is None:
+            print(f"📦 [ResNet Binary] Leniwe ładowanie wag: {self._classifier_bin_path}")
+            self.model_bin = self._load_classifier(self._classifier_bin_path, num_classes=2)
+        elif self.mode == "all" and self.model_all is None:
+            print(f"📦 [ResNet All-8] Leniwe ładowanie wag: {self._classifier_all_path}")
+            self.model_all = self._load_classifier(self._classifier_all_path, num_classes=8)
         self.history.clear()
         print(f"🔄 [Tryb zmieniony]: {'WSZYSTKIE 8 GESTÓW' if self.mode == 'all' else 'TYLKO OPEN/CLOSE HAND'}")
         return self.mode

@@ -16,6 +16,10 @@ zabezpieczeniami lotu oraz narzędziami do strojenia okna przesuwnego (sliding w
   - closehand -> Zatrzymanie / zawis (mc.stop)
 """
 
+import os
+os.environ.setdefault("YOLO_OFFLINE", "1")
+os.environ.setdefault("ULTRALYTICS_AUTOINSTALL", "false")
+
 import csv
 import sys
 import time
@@ -31,6 +35,7 @@ from collections import deque, Counter
 import cv2
 import cflib.crtp
 from cflib.crazyflie import Crazyflie
+from cflib.crazyflie.log import LogConfig
 from cflib.crazyflie.syncCrazyflie import SyncCrazyflie
 from cflib.positioning.motion_commander import MotionCommander
 from cflib.utils import uri_helper
@@ -47,6 +52,7 @@ from aideck_cpx_streamer.gesture_detector_viewer import (
 YOLO_MODEL_PATH = "/Users/michalskoczylas/Documents/studia/thesis/nanocockpit/src/client/aideck_cpx_streamer/models/yolo_hand_detector_2026-11-04.pt"
 RESNET_MODEL_PATH = "/Users/michalskoczylas/Documents/studia/thesis/nanocockpit/src/client/aideck_cpx_streamer/models/resnet_best_2026-11-04.torchscript.pt"
 RESNET_BINARY_PATH = None  # Opcjonalnie: ścieżka dla modelu 2-klasowego (jeśli None, używa RESNET_MODEL_PATH)
+CF_CACHE_DIR = Path(__file__).resolve().parent / "cache"
 
 
 # Bezpieczne, responsywne parametry lotu
@@ -168,6 +174,10 @@ class TelemetryPublisher:
             "gesture_conf": 0.0,
             "gesture_timestamp": time.time(),
             "window_status": "brak",
+            "battery_vbat": None,
+            "battery_pct": None,
+            "battery_state": None,
+            "battery_timestamp": 0.0,
         }
 
     def update_flight(self, flight_state: str = None, command: str = None):
@@ -189,6 +199,25 @@ class TelemetryPublisher:
             if window_status is not None:
                 self.state["window_status"] = window_status
         self.send()
+
+    def update_battery(self, vbat: float = None, battery_pct: float = None, battery_state: int = None):
+        with self._lock:
+            if vbat is not None:
+                self.state["battery_vbat"] = round(float(vbat), 3)
+            if battery_pct is not None:
+                self.state["battery_pct"] = round(float(battery_pct), 1)
+            if battery_state is not None:
+                self.state["battery_state"] = int(battery_state)
+            self.state["battery_timestamp"] = time.time()
+        self.send()
+
+    def get_battery_snapshot(self) -> tuple:
+        with self._lock:
+            return (
+                self.state["battery_vbat"],
+                self.state["battery_pct"],
+                self.state["battery_state"],
+            )
 
     def send(self):
         if not self.enabled or self._sock is None:
@@ -221,143 +250,184 @@ def drone_worker(
     """Wątek drona: bezpieczny start, obsługa komend (continuous lub step) i lądowanie awaryjne."""
     if telemetry:
         telemetry.update_flight(flight_state="GROUND", command="idle")
+    t_cf_start = time.perf_counter()
     print(f"[Crazyflie] Inicjalizacja CRTP i łączenie z {uri}...")
     cflib.crtp.init_drivers()
+    CF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
     try:
-        with SyncCrazyflie(uri, cf=Crazyflie(rw_cache="./cache")) as scf:
+        with SyncCrazyflie(uri, cf=Crazyflie(rw_cache=str(CF_CACHE_DIR))) as scf:
             connected_event.set()
-            print("🟢 [Crazyflie] Połączono! Dron stoi bezpiecznie na ziemi.")
+            print(f"🟢 [Crazyflie] Połączono w {time.perf_counter() - t_cf_start:.2f}s! Dron stoi bezpiecznie na ziemi.")
             print("👉 Pokaż OPENHAND lub naciśnij klawisz 't' w oknie, aby wystartować.")
 
-            # 1. Czekaj na ziemi na jawne potwierdzenie startu
-            while not stop_event.is_set() and not takeoff_event.is_set():
-                time.sleep(0.05)
+            bat_log = None
+            low_bat_warned = False
 
-            if stop_event.is_set():
-                return
-
-            # 2. Start w powietrze (MotionCommander)
-            if telemetry:
-                telemetry.update_flight(flight_state="TAKING_OFF", command="takeoff")
-            print(f"[Crazyflie] Startuję powoli na bezpieczną wysokość {DEFAULT_HEIGHT}m...")
-            with MotionCommander(scf, default_height=DEFAULT_HEIGHT) as mc:
-                # Reset licznika klatek po starcie, aby sam czas wznoszenia nie wywołał watchdoga
-                if first_frame_event.is_set():
-                    _touch_frame_time()
-                flying_event.set()
-                print("🟢 [Crazyflie] Osiągnięto pułap! Dron w powietrzu - gotowy na komendy.")
+            def _on_battery_data(timestamp, data, logconf):
+                nonlocal low_bat_warned
+                vbat = data.get("pm.vbat")
+                pct = data.get("pm.batteryLevel")
+                pm_state = data.get("pm.state")
                 if telemetry:
-                    telemetry.update_flight(flight_state="FLYING", command="hover")
+                    telemetry.update_battery(vbat=vbat, battery_pct=pct, battery_state=pm_state)
+                if not low_bat_warned and ((pm_state is not None and pm_state >= 3) or (vbat is not None and vbat < 3.3)):
+                    low_bat_warned = True
+                    pct_txt = f"{pct}%" if pct is not None else "--%"
+                    v_txt = f"{vbat:.2f}V" if vbat is not None else "--V"
+                    print(f"⚠️ [Bateria] Niski poziom naładowania Crazyflie ({pct_txt}, {v_txt})!")
 
-                current_cmd = "hover"
+            try:
+                bat_log = LogConfig(name="Battery", period_in_ms=200)
+                bat_log.add_variable("pm.vbat", "float")
+                bat_log.add_variable("pm.batteryLevel", "uint8_t")
+                bat_log.add_variable("pm.state", "int8_t")
+                scf.cf.log.add_config(bat_log)
+                bat_log.data_received_cb.add_callback(_on_battery_data)
+                bat_log.start()
+            except Exception as e:
+                print(f"⚠️ [Crazyflie] Nie udało się uruchomić logowania baterii (pm.*): {e}")
+                bat_log = None
 
-                while not stop_event.is_set():
-                    # Watchdog aktywny dopiero po otrzymaniu pierwszej klatki z kamery
-                    if first_frame_event.is_set() and _frame_age() > WATCHDOG_TIMEOUT:
-                        print(f"⚠️ [Watchdog Failsafe] Utrata klatek z kamery > {WATCHDOG_TIMEOUT}s! Ląduję...")
-                        _clear_continuous_target()
-                        mc.stop()
-                        if telemetry:
-                            telemetry.update_flight(flight_state="LANDING", command="failsafe_land")
-                        stop_event.set()
-                        break
+            try:
+                # 1. Czekaj na ziemi na jawne potwierdzenie startu
+                while not stop_event.is_set() and not takeoff_event.is_set():
+                    time.sleep(0.05)
 
-                    if control_mode == "continuous":
-                        try:
-                            urgent = cmd_queue.get(timeout=0.04)
-                        except queue.Empty:
-                            urgent = None
+                if stop_event.is_set():
+                    return
 
-                        if urgent == "ok":
-                            print("🛑 [Lądowanie] Gest OK - ląduję natychmiast.")
+                # 2. Start w powietrze (MotionCommander)
+                if telemetry:
+                    telemetry.update_flight(flight_state="TAKING_OFF", command="takeoff")
+                print(f"[Crazyflie] Startuję powoli na bezpieczną wysokość {DEFAULT_HEIGHT}m...")
+                with MotionCommander(scf, default_height=DEFAULT_HEIGHT) as mc:
+                    # Reset licznika klatek po starcie, aby sam czas wznoszenia nie wywołał watchdoga
+                    if first_frame_event.is_set():
+                        _touch_frame_time()
+                    flying_event.set()
+                    print("🟢 [Crazyflie] Osiągnięto pułap! Dron w powietrzu - gotowy na komendy.")
+                    if telemetry:
+                        telemetry.update_flight(flight_state="FLYING", command="hover")
+
+                    current_cmd = "hover"
+
+                    while not stop_event.is_set():
+                        # Watchdog aktywny dopiero po otrzymaniu pierwszej klatki z kamery
+                        if first_frame_event.is_set() and _frame_age() > WATCHDOG_TIMEOUT:
+                            print(f"⚠️ [Watchdog Failsafe] Utrata klatek z kamery > {WATCHDOG_TIMEOUT}s! Ląduję...")
                             _clear_continuous_target()
                             mc.stop()
-                            drone_busy_event.clear()
+                            if telemetry:
+                                telemetry.update_flight(flight_state="LANDING", command="failsafe_land")
+                            stop_event.set()
+                            break
+
+                        if control_mode == "continuous":
+                            try:
+                                urgent = cmd_queue.get(timeout=0.04)
+                            except queue.Empty:
+                                urgent = None
+
+                            if urgent == "ok":
+                                print("🛑 [Lądowanie] Gest OK - ląduję natychmiast.")
+                                _clear_continuous_target()
+                                mc.stop()
+                                drone_busy_event.clear()
+                                if telemetry:
+                                    telemetry.update_flight(flight_state="LANDING", command="land")
+                                stop_event.set()
+                                break
+
+                            if urgent == "closehand":
+                                print("✋ [Zawis / Stop] Pięść (closehand) - zatrzymanie w miejscu.")
+                                _clear_continuous_target()
+                                mc.stop()
+                                drone_busy_event.clear()
+                                if current_cmd != "hover":
+                                    current_cmd = "hover"
+                                if telemetry:
+                                    telemetry.update_flight(flight_state="FLYING", command="hover")
+                                continue
+
+                            target_gesture, target_cmd, expires_at = _get_continuous_target()
+                            if target_gesture in MOVE_VELOCITY_DIRS and time.time() < expires_at:
+                                if current_cmd != target_cmd:
+                                    _, (dx, dy, dz) = MOVE_VELOCITY_DIRS[target_gesture]
+                                    mc.start_linear_motion(dx * velocity, dy * velocity, dz * velocity)
+                                    drone_busy_event.set()
+                                    current_cmd = target_cmd
+                                    print(f"🎮 [Ruch płynny]: {GESTURE_ACTIONS.get(target_gesture, target_gesture)}")
+                                    if telemetry:
+                                        telemetry.update_flight(flight_state="FLYING", command=target_cmd)
+                            else:
+                                if current_cmd != "hover":
+                                    mc.stop()
+                                    drone_busy_event.clear()
+                                    current_cmd = "hover"
+                                    _clear_continuous_target()
+                                    print("✋ [Zawis / Hover] Brak aktywnego gestu ruchu.")
+                                    if telemetry:
+                                        telemetry.update_flight(flight_state="FLYING", command="hover")
+                            continue
+
+                        # Tryb dyskretny 'step' (kompatybilny wstecznie do porównań)
+                        try:
+                            gesture = cmd_queue.get(timeout=0.1)
+                        except queue.Empty:
+                            continue
+
+                        print(f"🎮 [Ruch drona]: {GESTURE_ACTIONS.get(gesture, gesture)}")
+
+                        if gesture == "ok":
+                            print("🛑 [Lądowanie] Gest OK - ląduję natychmiast.")
                             if telemetry:
                                 telemetry.update_flight(flight_state="LANDING", command="land")
                             stop_event.set()
                             break
 
-                        if urgent == "closehand":
+                        if gesture == "closehand":
                             print("✋ [Zawis / Stop] Pięść (closehand) - zatrzymanie w miejscu.")
-                            _clear_continuous_target()
+                            if telemetry:
+                                telemetry.update_flight(flight_state="FLYING", command="stop")
                             mc.stop()
-                            drone_busy_event.clear()
-                            if current_cmd != "hover":
-                                current_cmd = "hover"
                             if telemetry:
                                 telemetry.update_flight(flight_state="FLYING", command="hover")
                             continue
 
-                        target_gesture, target_cmd, expires_at = _get_continuous_target()
-                        if target_gesture in MOVE_VELOCITY_DIRS and time.time() < expires_at:
-                            if current_cmd != target_cmd:
-                                _, (dx, dy, dz) = MOVE_VELOCITY_DIRS[target_gesture]
-                                mc.start_linear_motion(dx * velocity, dy * velocity, dz * velocity)
-                                drone_busy_event.set()
-                                current_cmd = target_cmd
-                                print(f"🎮 [Ruch płynny]: {GESTURE_ACTIONS.get(target_gesture, target_gesture)}")
+                        move_map = {
+                            "openhand": ("forward", mc.forward),
+                            "shaka": ("back", mc.back),
+                            "left": ("left", mc.left),
+                            "right": ("right", mc.right),
+                            "v": ("up", mc.up),
+                            "dislike": ("down", mc.down),
+                        }
+                        if gesture in move_map:
+                            cmd_name, move_fn = move_map[gesture]
+                            drone_busy_event.set()
+                            try:
                                 if telemetry:
-                                    telemetry.update_flight(flight_state="FLYING", command=target_cmd)
-                        else:
-                            if current_cmd != "hover":
-                                mc.stop()
+                                    telemetry.update_flight(flight_state="FLYING", command=cmd_name)
+                                move_fn(step_dist, velocity=velocity)
+                            finally:
                                 drone_busy_event.clear()
-                                current_cmd = "hover"
-                                _clear_continuous_target()
-                                print("✋ [Zawis / Hover] Brak aktywnego gestu ruchu.")
-                                if telemetry:
+                                if telemetry and not stop_event.is_set():
                                     telemetry.update_flight(flight_state="FLYING", command="hover")
-                        continue
 
-                    # Tryb dyskretny 'step' (kompatybilny wstecznie do porównań)
+                # MotionCommander.__exit__ wykonuje bezpieczne mc.land() przy wyjściu z bloku with
+                if telemetry:
+                    telemetry.update_flight(flight_state="LANDED", command="idle")
+            finally:
+                if bat_log is not None:
                     try:
-                        gesture = cmd_queue.get(timeout=0.1)
-                    except queue.Empty:
-                        continue
-
-                    print(f"🎮 [Ruch drona]: {GESTURE_ACTIONS.get(gesture, gesture)}")
-
-                    if gesture == "ok":
-                        print("🛑 [Lądowanie] Gest OK - ląduję natychmiast.")
-                        if telemetry:
-                            telemetry.update_flight(flight_state="LANDING", command="land")
-                        stop_event.set()
-                        break
-
-                    if gesture == "closehand":
-                        print("✋ [Zawis / Stop] Pięść (closehand) - zatrzymanie w miejscu.")
-                        if telemetry:
-                            telemetry.update_flight(flight_state="FLYING", command="stop")
-                        mc.stop()
-                        if telemetry:
-                            telemetry.update_flight(flight_state="FLYING", command="hover")
-                        continue
-
-                    move_map = {
-                        "openhand": ("forward", mc.forward),
-                        "shaka": ("back", mc.back),
-                        "left": ("left", mc.left),
-                        "right": ("right", mc.right),
-                        "v": ("up", mc.up),
-                        "dislike": ("down", mc.down),
-                    }
-                    if gesture in move_map:
-                        cmd_name, move_fn = move_map[gesture]
-                        drone_busy_event.set()
-                        try:
-                            if telemetry:
-                                telemetry.update_flight(flight_state="FLYING", command=cmd_name)
-                            move_fn(step_dist, velocity=velocity)
-                        finally:
-                            drone_busy_event.clear()
-                            if telemetry and not stop_event.is_set():
-                                telemetry.update_flight(flight_state="FLYING", command="hover")
-
-            # MotionCommander.__exit__ wykonuje bezpieczne mc.land() przy wyjściu z bloku with
-            if telemetry:
-                telemetry.update_flight(flight_state="LANDED", command="idle")
+                        bat_log.stop()
+                    except Exception:
+                        pass
+                    try:
+                        bat_log.delete()
+                    except Exception:
+                        pass
     except Exception as e:
         print(f"❌ [Crazyflie Błąd]: {e}")
     finally:
@@ -447,10 +517,24 @@ def main():
     parser.add_argument("--no-telemetry", action="store_true", help="Wyłącz nadawanie telemetrii UDP")
     args = parser.parse_args()
 
+    t_startup = time.perf_counter()
+    client = None
+    cap = None
+    csv_file = None
+    csv_writer = None
+    video_writer = None
+    drone_thread = None
+    stats = None
+
     # Bezpieczna obsługa Ctrl+C
     def _sigint_handler(sig, frame):
         print("\n🛑 [SIGINT / Ctrl+C] Przerwanie skryptu - natychmiastowe lądowanie...")
         stop_event.set()
+        if client is not None:
+            try:
+                client.shutdown()
+            except Exception:
+                pass
 
     signal.signal(signal.SIGINT, _sigint_handler)
 
@@ -480,69 +564,12 @@ def main():
         print(f"❌ [Błąd]: Plik modelu binarnego ResNet nie istnieje pod ścieżką:\n   {resnet_bin_file}")
         sys.exit(1)
 
-    print("📦 [Załadowane Modele AI]:")
-    print(f"   Detektor YOLO:   {yolo_file}")
-    print(f"   Klasyfikator 8G: {resnet_all_file}")
-    if RESNET_BINARY_PATH:
-        print(f"   Klasyfikator 2G: {resnet_bin_file}")
-
-    detector = DroneGestureDetector(
-        yolo_path=yolo_file,
-        classifier_bin_path=resnet_bin_file,
-        classifier_all_path=resnet_all_file,
-        mode=args.mode,
-        conf_thresh=args.conf,
-        device_str=args.device,
-        smooth_frames=1,  # Przekazujemy surowe predykcje klatek do naszego okna przesuwnego
-    )
-
-    # Inicjalizacja źródła wideo PRZED uruchomieniem wątku drona, aby błąd kamery nie zostawił wiszącego wątku
-    cap = None
-    client = None
-    video_source_label = "AI-Deck Wi-Fi"
+    video_path = None
     if args.video:
         video_path = Path(args.video).expanduser().resolve()
         if not video_path.exists():
             print(f"❌ [Błąd]: Plik wideo nie istnieje: {video_path}")
             sys.exit(1)
-        cap = cv2.VideoCapture(str(video_path))
-        if not cap.isOpened():
-            print(f"❌ [Błąd]: Nie można otworzyć pliku wideo: {video_path}")
-            sys.exit(1)
-        video_source_label = f"Plik wideo ({video_path.name})"
-    elif args.webcam:
-        print("📷 [Kamera] Uruchamianie lokalnej kamerki...")
-        cap = cv2.VideoCapture(0)
-        if not cap.isOpened():
-            print("❌ [Błąd]: Nie można otworzyć lokalnej kamerki.")
-            sys.exit(1)
-        video_source_label = "Lokalna kamerka"
-    else:
-        client = StreamerClient(host=args.host, port=args.port, udp_send=True)
-
-    # Opcjonalny zapis CSV
-    csv_file = None
-    csv_writer = None
-    if args.log_csv:
-        csv_path = Path(args.log_csv).expanduser().resolve()
-        csv_path.parent.mkdir(parents=True, exist_ok=True)
-        csv_file = open(csv_path, "w", newline="", encoding="utf-8")
-        csv_writer = csv.writer(csv_file)
-        csv_writer.writerow([
-            "timestamp", "frame_idx", "fps", "latency_ms",
-            "detected", "box_conf", "raw_gesture", "gesture_conf", "valid_gesture",
-            "window_top", "window_count", "window_tie",
-            "window_size", "min_frames", "resnet_conf", "cooldown",
-            "activated_gesture", "paused", "drone_busy", "flight_state",
-        ])
-        print(f"📝 [Log CSV] Zapis metryk klatek do: {csv_path}")
-
-    # Opcjonalny zapis wideo (inicjalizowany leniwie po pierwszej klatce, gdy znamy rozmiar)
-    video_writer = None
-    record_path = Path(args.record).expanduser().resolve() if args.record else None
-    if record_path:
-        record_path.parent.mkdir(parents=True, exist_ok=True)
-        print(f"🎥 [Nagrywanie] Zapis surowego wideo do: {record_path}")
 
     telemetry = TelemetryPublisher(
         host=args.telemetry_host,
@@ -550,86 +577,149 @@ def main():
         enabled=not args.no_telemetry,
     )
 
-    drone_thread = None
-    if not args.dry_run:
-        drone_thread = threading.Thread(
-            target=drone_worker,
-            args=(args.uri, telemetry, args.step_dist, args.velocity, args.control_mode),
-            daemon=False,
-        )
-        drone_thread.start()
-    else:
-        print("🟡 [TRYB DRY-RUN] Symulacja bez łączenia z dronem (pełna maszyna stanów).")
-        connected_event.set()
-        telemetry.update_flight(flight_state="GROUND", command="idle")
-
-    def frame_stream():
-        if cap is not None:
-            while not stop_event.is_set():
-                ret, f = cap.read()
-                if not ret:
-                    if args.video:
-                        print("🎬 [Wideo] Koniec pliku wideo.")
-                        break
-                    time.sleep(0.03)
-                    continue
-                yield f, None, None
-        else:
-            for f, tof, m in client.receive():
-                if stop_event.is_set():
-                    break
-                yield f, tof, m
-
-    # Parametry sliding window (modyfikowalne na żywo w laboratorium)
-    win_size = max(1, args.window_size)
-    min_frames = min(max(1, args.min_frames), win_size)
-    resnet_conf_thresh = max(0.05, min(0.99, args.resnet_conf))
-    cooldown_sec = max(0.0, args.cooldown)
-    hold_timeout_sec = max(0.2, args.hold_timeout)
-    is_continuous = (args.control_mode == "continuous")
-
-    gesture_window = deque(maxlen=win_size)
-    last_activation_time = 0.0
-    post_takeoff_lock_until = 0.0
-    dry_run_takeoff_ready_at = None
-    was_flying = False
-    was_busy = False
-    paused_commands = False
-    active_continuous_gesture = None
-    hold_expires_at = 0.0
-
-    current_action = "Czeka na start (OPENHAND / 't')"
-    window_status_str = f"brak (0/{win_size})"
-
-    # Statystyki sesji do analizy w laboratorium
-    stats = {
-        "frames": 0,
-        "detected": 0,
-        "accepted": 0,
-        "rejected_conf": 0,
-        "ties": 0,
-        "activations": Counter(),
-        "latencies_ms": [],
-    }
-    fps_ema = 0.0
-    prev_frame_ts = time.time()
-
-    print("\n" + "=" * 72)
-    print("🚁 [KONTROLER CRAZYFLIE - TRYB LABORATORYJNY]")
-    print(f"   Źródło wideo:   {video_source_label}")
-    if is_continuous:
-        print(f"   Tryb ruchu:     CONTINUOUS (płynny lot) | Prędkość: {args.velocity*100:.0f} cm/s | Hold: {hold_timeout_sec:.2f}s")
-    else:
-        print(f"   Tryb ruchu:     STEP (dyskretne kroki) | Prędkość: {args.velocity*100:.0f} cm/s | Krok: {args.step_dist*100:.0f} cm")
-    print(f"   Okno przesuwne: M={min_frames} z N={win_size} | Cooldown: {cooldown_sec:.1f}s | Próg ResNet: {resnet_conf_thresh*100:.0f}%")
-    if not args.no_telemetry:
-        print(f"   Telemetria UDP: {args.telemetry_host}:{args.telemetry_port}")
-    print("   Klawisze lotu:  [t] Start | [l] Ląduj | [p] Pauza komend | [q/ESC] Wyjście")
-    print("   Strojenie okna: [1/2] Conf -/+5% | [3/4] N -/+1 | [5/6] M -/+1 | [7/8] Cooldown -/+0.1s | [9/0] Hold -/+0.1s | [r] Reset")
-    print("=" * 72 + "\n")
-
     try:
+        if not args.dry_run:
+            drone_thread = threading.Thread(
+                target=drone_worker,
+                args=(args.uri, telemetry, args.step_dist, args.velocity, args.control_mode),
+                daemon=False,
+            )
+            drone_thread.start()
+        else:
+            print("🟡 [TRYB DRY-RUN] Symulacja bez łączenia z dronem (pełna maszyna stanów).")
+            connected_event.set()
+            telemetry.update_flight(flight_state="GROUND", command="idle")
+
+        print("📦 [Załadowane Modele AI]:")
+        print(f"   Detektor YOLO:   {yolo_file}")
+        print(f"   Klasyfikator 8G: {resnet_all_file}")
+        if RESNET_BINARY_PATH:
+            print(f"   Klasyfikator 2G: {resnet_bin_file}")
+
+        t_models = time.perf_counter()
+        detector = DroneGestureDetector(
+            yolo_path=yolo_file,
+            classifier_bin_path=resnet_bin_file,
+            classifier_all_path=resnet_all_file,
+            mode=args.mode,
+            conf_thresh=args.conf,
+            device_str=args.device,
+            smooth_frames=1,  # Przekazujemy surowe predykcje klatek do naszego okna przesuwnego
+            load_both=False,
+        )
+        print(f"⚡ [Startup] Modele AI załadowane w {time.perf_counter() - t_models:.2f}s")
+
+        video_source_label = "AI-Deck Wi-Fi"
+        if video_path is not None:
+            cap = cv2.VideoCapture(str(video_path))
+            if not cap.isOpened():
+                print(f"❌ [Błąd]: Nie można otworzyć pliku wideo: {video_path}")
+                sys.exit(1)
+            video_source_label = f"Plik wideo ({video_path.name})"
+        elif args.webcam:
+            print("📷 [Kamera] Uruchamianie lokalnej kamerki...")
+            cap = cv2.VideoCapture(0)
+            if not cap.isOpened():
+                print("❌ [Błąd]: Nie można otworzyć lokalnej kamerki.")
+                sys.exit(1)
+            video_source_label = "Lokalna kamerka"
+        else:
+            client = StreamerClient(host=args.host, port=args.port, udp_send=True)
+            # StreamerClient.__init__ nadpisuje SIGINT - przywracamy obsługę bezpiecznego lądowania
+            signal.signal(signal.SIGINT, _sigint_handler)
+
+        # Opcjonalny zapis CSV
+        if args.log_csv:
+            csv_path = Path(args.log_csv).expanduser().resolve()
+            csv_path.parent.mkdir(parents=True, exist_ok=True)
+            csv_file = open(csv_path, "w", newline="", encoding="utf-8")
+            csv_writer = csv.writer(csv_file)
+            csv_writer.writerow([
+                "timestamp", "frame_idx", "fps", "latency_ms",
+                "detected", "box_conf", "raw_gesture", "gesture_conf", "valid_gesture",
+                "window_top", "window_count", "window_tie",
+                "window_size", "min_frames", "resnet_conf", "cooldown",
+                "activated_gesture", "paused", "drone_busy", "flight_state",
+                "battery_vbat", "battery_pct", "battery_state",
+            ])
+            print(f"📝 [Log CSV] Zapis metryk klatek do: {csv_path}")
+
+        # Opcjonalny zapis wideo (inicjalizowany leniwie po pierwszej klatce, gdy znamy rozmiar)
+        record_path = Path(args.record).expanduser().resolve() if args.record else None
+        if record_path:
+            record_path.parent.mkdir(parents=True, exist_ok=True)
+            print(f"🎥 [Nagrywanie] Zapis surowego wideo do: {record_path}")
+
+        def frame_stream():
+            if cap is not None:
+                while not stop_event.is_set():
+                    ret, f = cap.read()
+                    if not ret:
+                        if args.video:
+                            print("🎬 [Wideo] Koniec pliku wideo.")
+                            break
+                        time.sleep(0.03)
+                        continue
+                    yield f, None, None
+            else:
+                for f, tof, m in client.receive():
+                    if stop_event.is_set():
+                        break
+                    yield f, tof, m
+
+        # Parametry sliding window (modyfikowalne na żywo w laboratorium)
+        win_size = max(1, args.window_size)
+        min_frames = min(max(1, args.min_frames), win_size)
+        resnet_conf_thresh = max(0.05, min(0.99, args.resnet_conf))
+        cooldown_sec = max(0.0, args.cooldown)
+        hold_timeout_sec = max(0.2, args.hold_timeout)
+        is_continuous = (args.control_mode == "continuous")
+
+        gesture_window = deque(maxlen=win_size)
+        last_activation_time = 0.0
+        post_takeoff_lock_until = 0.0
+        dry_run_takeoff_ready_at = None
+        was_flying = False
+        was_busy = False
+        paused_commands = False
+        active_continuous_gesture = None
+        hold_expires_at = 0.0
+
+        current_action = "Czeka na start (OPENHAND / 't')"
+        window_status_str = f"brak (0/{win_size})"
+
+        # Statystyki sesji do analizy w laboratorium
+        stats = {
+            "frames": 0,
+            "detected": 0,
+            "accepted": 0,
+            "rejected_conf": 0,
+            "ties": 0,
+            "activations": Counter(),
+            "latencies_ms": [],
+        }
+        fps_ema = 0.0
+        prev_frame_ts = time.time()
+        first_frame_logged = False
+
+        print("\n" + "=" * 72)
+        print("🚁 [KONTROLER CRAZYFLIE - TRYB LABORATORYJNY]")
+        print(f"   Źródło wideo:   {video_source_label}")
+        if is_continuous:
+            print(f"   Tryb ruchu:     CONTINUOUS (płynny lot) | Prędkość: {args.velocity*100:.0f} cm/s | Hold: {hold_timeout_sec:.2f}s")
+        else:
+            print(f"   Tryb ruchu:     STEP (dyskretne kroki) | Prędkość: {args.velocity*100:.0f} cm/s | Krok: {args.step_dist*100:.0f} cm")
+        print(f"   Okno przesuwne: M={min_frames} z N={win_size} | Cooldown: {cooldown_sec:.1f}s | Próg ResNet: {resnet_conf_thresh*100:.0f}%")
+        if not args.no_telemetry:
+            print(f"   Telemetria UDP: {args.telemetry_host}:{args.telemetry_port}")
+        print("   Klawisze lotu:  [t] Start | [l] Ląduj | [p] Pauza komend | [q/ESC] Wyjście")
+        print("   Strojenie okna: [1/2] Conf -/+5% | [3/4] N -/+1 | [5/6] M -/+1 | [7/8] Cooldown -/+0.1s | [9/0] Hold -/+0.1s | [r] Reset")
+        print("=" * 72 + "\n")
+
         for frame, tof_frame, meta in frame_stream():
+            if not first_frame_logged:
+                first_frame_logged = True
+                print(f"⚡ [Startup] Pierwsza klatka odebrana po {time.perf_counter() - t_startup:.2f}s")
             if stop_event.is_set():
                 break
             if client and meta:
@@ -846,6 +936,8 @@ def main():
                                     print("🛑 [Priorytet OK] Nadpisano kolejkę komendą lądowania!")
                         gesture_window.clear()
 
+            bat_vbat, bat_pct, bat_state = telemetry.get_battery_snapshot()
+
             # Zapis wiersza do CSV
             if csv_writer:
                 csv_writer.writerow([
@@ -857,6 +949,9 @@ def main():
                     win_size, min_frames, f"{resnet_conf_thresh:.2f}", f"{cooldown_sec:.2f}",
                     activated_gesture or "", int(paused_commands), int(is_busy),
                     telemetry.state["flight_state"],
+                    "" if bat_vbat is None else f"{bat_vbat:.3f}",
+                    "" if bat_pct is None else f"{bat_pct:.1f}",
+                    "" if bat_state is None else bat_state,
                 ])
 
             # --- PODGLĄD WIDEO ---
@@ -881,12 +976,25 @@ def main():
                 status_flags.append("RUCH")
             flag_str = f" [{' '.join(status_flags)}]" if status_flags else ""
 
+            if bat_pct is not None and bat_vbat is not None:
+                bat_label = f"{bat_pct:.0f}% {bat_vbat:.2f}V"
+            elif bat_vbat is not None:
+                bat_label = f"{bat_vbat:.2f}V"
+            elif bat_pct is not None:
+                bat_label = f"{bat_pct:.0f}%"
+            else:
+                bat_label = "--"
+            low_bat = (bat_state is not None and bat_state >= 3) or (bat_vbat is not None and bat_vbat < 3.3)
+
             det_label = f"{raw_gesture.upper()} ({conf*100:.0f}%)" if has_valid_prediction else "brak dloni"
             mode_tag = f"CONT H={hold_timeout_sec:.1f}s" if is_continuous else "STEP"
-            hud_line1 = f"AKCJA: {current_action}{flag_str} | DET: {det_label}"
+            hud_line1 = f"AKCJA: {current_action}{flag_str} | DET: {det_label} | BAT: {bat_label}"
             hud_line2 = f"OKNO: {window_status_str} | N={win_size} M={min_frames} Conf>={resnet_conf_thresh*100:.0f}% CD={cooldown_sec:.1f}s [{mode_tag}] | {fps_ema:.1f} FPS"
             cv2.putText(vis, hud_line1, (8, 17), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (0, 255, 255), 1, cv2.LINE_AA)
             cv2.putText(vis, hud_line2, (8, 37), cv2.FONT_HERSHEY_SIMPLEX, 0.36, (200, 220, 255), 1, cv2.LINE_AA)
+            if low_bat:
+                cv2.rectangle(vis, (max(0, w - 74), 2), (w - 2, 22), (0, 0, 200), -1)
+                cv2.putText(vis, "LOW BAT!", (max(4, w - 70), 16), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (255, 255, 255), 1, cv2.LINE_AA)
 
             # Wizualizacja bufora okna przesuwnego (dół)
             _draw_sliding_window_bar(vis, gesture_window, win_size, min_frames)
@@ -996,7 +1104,7 @@ def main():
             drone_thread.join(timeout=10.0)
 
         # Podsumowanie sesji laboratoryjnej
-        if stats["frames"] > 0:
+        if stats and stats["frames"] > 0:
             avg_lat = sum(stats["latencies_ms"]) / len(stats["latencies_ms"])
             det_pct = (stats["detected"] / stats["frames"]) * 100.0
             acc_pct = (stats["accepted"] / stats["frames"]) * 100.0
