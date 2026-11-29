@@ -68,6 +68,7 @@ class TCPClientTransport(Transport):
         self.port = port
 
         self.socket = None
+        self.peer_host = None
 
         self.log = log_fn
 
@@ -83,7 +84,7 @@ class TCPClientTransport(Transport):
     def connect(self):
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
-        # s.settimeout(5)
+        s.settimeout(3.0)
 
         # Enable TCP Keep-alive with a 5s timeout
         s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
@@ -101,8 +102,14 @@ class TCPClientTransport(Transport):
         s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, TCP_SEND_BUFFER)
 
         # Connect to remote host
-        s.connect((self.host, self.port))
-        
+        try:
+            s.connect((self.host, self.port))
+        except Exception:
+            s.close()
+            raise
+
+        s.settimeout(None)
+        self.peer_host = s.getpeername()[0]
         self.socket = s
         return s
 
@@ -177,10 +184,11 @@ class TCPClientTransport(Transport):
                 continue
             except ConnectionRefusedError:
                 self.log("Connection refused, retrying")
+                time.sleep(0.3)
                 continue
             except OSError as e:
-                self.log(f"{e}. Retrying in 5 seconds")
-                time.sleep(5)
+                self.log(f"{e}. Retrying in 1 second")
+                time.sleep(1.0)
                 continue
 
             self.log("Socket connected, ready to get data")

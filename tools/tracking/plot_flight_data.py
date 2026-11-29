@@ -42,6 +42,15 @@ CMD_COLORS = {
 }
 
 
+def _extract_battery_series(df: pd.DataFrame):
+    """Zwraca serie (vbat, pct, state) jako wartości numeryczne (NaN gdy brak kolumn lub danych)."""
+    idx = df.index
+    vbat = pd.to_numeric(df["battery_vbat"], errors="coerce") if "battery_vbat" in df.columns else pd.Series(np.nan, index=idx, dtype=float)
+    pct = pd.to_numeric(df["battery_pct"], errors="coerce") if "battery_pct" in df.columns else pd.Series(np.nan, index=idx, dtype=float)
+    state = pd.to_numeric(df["battery_state"], errors="coerce") if "battery_state" in df.columns else pd.Series(np.nan, index=idx, dtype=float)
+    return vbat, pct, state
+
+
 def _compute_metrics(df: pd.DataFrame) -> dict:
     """Oblicza słownik metryk lotu dla podanego DataFrame."""
     duration = float(df["time_rel"].iloc[-1] - df["time_rel"].iloc[0])
@@ -58,6 +67,22 @@ def _compute_metrics(df: pd.DataFrame) -> dict:
     dt[dt == 0] = 1e-4
     speeds = dist_segments / dt
 
+    vbat, pct, _ = _extract_battery_series(df)
+    vbat_valid = vbat.dropna()
+    pct_valid = pct.dropna()
+    battery_summary = {
+        "hasVbat": bool(len(vbat_valid) > 0),
+        "hasPct": bool(len(pct_valid) > 0),
+        "vbatMin": round(float(vbat_valid.min()), 3) if len(vbat_valid) else None,
+        "vbatMax": round(float(vbat_valid.max()), 3) if len(vbat_valid) else None,
+        "vbatStart": round(float(vbat_valid.iloc[0]), 3) if len(vbat_valid) else None,
+        "vbatEnd": round(float(vbat_valid.iloc[-1]), 3) if len(vbat_valid) else None,
+        "pctMin": round(float(pct_valid.min()), 1) if len(pct_valid) else None,
+        "pctMax": round(float(pct_valid.max()), 1) if len(pct_valid) else None,
+        "pctStart": round(float(pct_valid.iloc[0]), 1) if len(pct_valid) else None,
+        "pctEnd": round(float(pct_valid.iloc[-1]), 1) if len(pct_valid) else None,
+    }
+
     return {
         "duration": duration,
         "samples": total_samples,
@@ -68,6 +93,7 @@ def _compute_metrics(df: pd.DataFrame) -> dict:
         "z_mean": float(df["pos_z"].mean()),
         "z_std": float(df["pos_z"].std()),
         "commands": df["command"].value_counts().to_dict(),
+        "battery": battery_summary,
     }
 
 
@@ -177,12 +203,17 @@ def plot_trajectory_3d(df: pd.DataFrame, out_path: Path = None, show: bool = Tru
 
 
 def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = None) -> Path:
-    """Generuje samodzielny, interaktywny wykres 3D HTML (obracanie, zoom, pan, tooltipy, odtwarzanie)."""
+    """Generuje samodzielny, interaktywny wykres 3D HTML (obracanie, zoom, pan, tooltipy, odtwarzanie, warstwa baterii)."""
     ds = _downsample_for_html(df, max_points=2500)
     metrics = _compute_metrics(df)
+    ds_vbat, ds_pct, ds_bstate = _extract_battery_series(ds)
 
-    points = [
-        {
+    points = []
+    for i, r in enumerate(ds.itertuples(index=False)):
+        v_val = ds_vbat.iloc[i]
+        p_val = ds_pct.iloc[i]
+        s_val = ds_bstate.iloc[i]
+        points.append({
             "t": round(float(r.time_rel), 3),
             "x": round(float(r.pos_x), 4),
             "y": round(float(r.pos_y), 4),
@@ -191,9 +222,10 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
             "gest": str(r.gesture),
             "conf": round(float(r.gesture_conf) * 100.0, 1),
             "state": str(r.flight_state),
-        }
-        for r in ds.itertuples(index=False)
-    ]
+            "vbat": round(float(v_val), 3) if pd.notna(v_val) else None,
+            "bat": round(float(p_val), 1) if pd.notna(p_val) else None,
+            "bstate": int(s_val) if pd.notna(s_val) else None,
+        })
 
     z_floor = round(max(0.0, float(df["pos_z"].min()) - 0.05), 4)
     cmds_in_order = list(dict.fromkeys(str(c) for c in ds["command"]))
@@ -205,6 +237,7 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
             "points": points,
             "colors": cmd_palette,
             "zFloor": z_floor,
+            "battery": metrics["battery"],
             "metrics": {
                 "duration": round(metrics["duration"], 2),
                 "distance": round(metrics["distance"], 2),
@@ -278,6 +311,7 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
     }}
     button:hover {{ background: #475569; }}
     button.active {{ background: #0284c7; border-color: #38bdf8; }}
+    button:disabled {{ opacity: 0.4; cursor: not-allowed; }}
     .main {{
       flex: 1;
       display: flex;
@@ -293,7 +327,7 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
     }}
     #viewport:active {{ cursor: grabbing; }}
     aside {{
-      width: 240px;
+      width: 260px;
       background: var(--panel);
       border-left: 1px solid var(--border);
       padding: 12px;
@@ -322,11 +356,56 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
     }}
     .legend-item:hover {{ background: rgba(255,255,255,0.06); }}
     .legend-item.off {{ opacity: 0.35; }}
+    .legend-item.disabled {{ opacity: 0.45; cursor: not-allowed; }}
     .swatch {{
       width: 12px;
       height: 12px;
       border-radius: 3px;
       flex-shrink: 0;
+    }}
+    .battery-panel {{
+      margin-top: 6px;
+      padding: 8px;
+      border-radius: 6px;
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid var(--border);
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+    }}
+    .battery-panel.visible {{ display: flex; }}
+    .metric-tabs {{
+      display: flex;
+      gap: 6px;
+    }}
+    .metric-tabs button {{
+      flex: 1;
+      padding: 4px 6px;
+      font-size: 11px;
+    }}
+    .color-bar {{
+      height: 10px;
+      border-radius: 5px;
+      background: linear-gradient(90deg, #ef4444 0%, #f97316 25%, #eab308 50%, #84cc16 75%, #22c55e 100%);
+      border: 1px solid #475569;
+    }}
+    .color-bar-labels {{
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+    }}
+    #batteryChart {{
+      width: 100%;
+      height: 74px;
+      display: block;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+    }}
+    .low-badge {{
+      color: #fca5a5;
+      font-weight: 700;
     }}
     .hint {{
       color: var(--muted);
@@ -387,6 +466,23 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
         <div class="section-title">Warstwy</div>
         <label class="legend-item"><input type="checkbox" id="toggleFloor" checked /> Rzut na podłogę</label>
         <label class="legend-item"><input type="checkbox" id="toggleGrid" checked /> Siatka metryczna 3D</label>
+        <label class="legend-item" id="batteryLayerLabel"><input type="checkbox" id="toggleBatteryLayer" /> Warstwa baterii (naładowanie / napięcie)</label>
+        <div class="battery-panel" id="batteryPanel">
+          <div class="metric-tabs">
+            <button type="button" id="btnMetricPct" data-metric="pct">Naładowanie [%]</button>
+            <button type="button" id="btnMetricVbat" data-metric="vbat">Napięcie [V]</button>
+          </div>
+          <label class="legend-item" style="padding:2px 0;"><input type="checkbox" id="toggleBatteryAutoScale" checked /> Autoskala zakresu</label>
+          <div>
+            <div class="color-bar"></div>
+            <div class="color-bar-labels">
+              <span id="batMinLabel">--</span>
+              <span id="batMidLabel">--</span>
+              <span id="batMaxLabel">--</span>
+            </div>
+          </div>
+          <canvas id="batteryChart" width="218" height="74"></canvas>
+        </div>
       </div>
       <div id="cursorInfo" style="border-top:1px solid var(--border); padding-top:10px;"></div>
       <div class="hint">
@@ -410,14 +506,29 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
     const pts = DATA.points;
     const colors = DATA.colors;
     const zFloor = DATA.zFloor;
+    const batMeta = DATA.battery || {{}};
+    const hasBatteryData = Boolean(batMeta.hasPct || batMeta.hasVbat);
 
     const statsBar = document.getElementById("statsBar");
-    statsBar.innerHTML =
+    let statsHtml =
       `<span>Czas: <strong>${{DATA.metrics.duration}} s</strong></span>` +
       `<span>Dystans: <strong>${{DATA.metrics.distance}} m</strong></span>` +
       `<span>Śr. prędkość: <strong>${{DATA.metrics.meanSpeed}} m/s</strong></span>` +
       `<span>Śr. Z: <strong>${{DATA.metrics.zMean}} m</strong></span>` +
       `<span>Próbki: <strong>${{DATA.metrics.samples}}</strong></span>`;
+    if (hasBatteryData) {{
+      const batParts = [];
+      if (batMeta.hasPct && batMeta.pctStart !== null && batMeta.pctEnd !== null) {{
+        batParts.push(`${{batMeta.pctStart.toFixed(0)}}% → ${{batMeta.pctEnd.toFixed(0)}}%`);
+      }}
+      if (batMeta.hasVbat && batMeta.vbatStart !== null && batMeta.vbatEnd !== null) {{
+        batParts.push(`${{batMeta.vbatStart.toFixed(2)}} → ${{batMeta.vbatEnd.toFixed(2)}} V`);
+      }}
+      if (batParts.length) {{
+        statsHtml += `<span>Bateria: <strong>${{batParts.join(" · ")}}</strong></span>`;
+      }}
+    }}
+    statsBar.innerHTML = statsHtml;
 
     // Oblicz wspólny środek i skalę metryczną 1:1:1
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = zFloor, maxZ = -Infinity;
@@ -454,6 +565,52 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
     const playBtn = document.getElementById("playBtn");
     const toggleFloor = document.getElementById("toggleFloor");
     const toggleGrid = document.getElementById("toggleGrid");
+    const toggleBatteryLayer = document.getElementById("toggleBatteryLayer");
+    const batteryLayerLabel = document.getElementById("batteryLayerLabel");
+    const batteryPanel = document.getElementById("batteryPanel");
+    const btnMetricPct = document.getElementById("btnMetricPct");
+    const btnMetricVbat = document.getElementById("btnMetricVbat");
+    const toggleBatteryAutoScale = document.getElementById("toggleBatteryAutoScale");
+    const batMinLabel = document.getElementById("batMinLabel");
+    const batMidLabel = document.getElementById("batMidLabel");
+    const batMaxLabel = document.getElementById("batMaxLabel");
+    const batteryChart = document.getElementById("batteryChart");
+    const batCtx = batteryChart.getContext("2d");
+
+    let batteryMetric = batMeta.hasPct ? "pct" : "vbat";
+    if (!hasBatteryData) {{
+      toggleBatteryLayer.disabled = true;
+      batteryLayerLabel.classList.add("disabled");
+      batteryLayerLabel.title = "Brak danych baterii w tym pliku CSV";
+    }} else {{
+      btnMetricPct.disabled = !batMeta.hasPct;
+      btnMetricVbat.disabled = !batMeta.hasVbat;
+    }}
+
+    function syncBatteryButtons() {{
+      btnMetricPct.classList.toggle("active", batteryMetric === "pct");
+      btnMetricVbat.classList.toggle("active", batteryMetric === "vbat");
+      batteryPanel.classList.toggle("visible", toggleBatteryLayer.checked && hasBatteryData);
+    }}
+    syncBatteryButtons();
+
+    btnMetricPct.addEventListener("click", () => {{
+      if (!batMeta.hasPct) return;
+      batteryMetric = "pct";
+      syncBatteryButtons();
+      draw();
+    }});
+    btnMetricVbat.addEventListener("click", () => {{
+      if (!batMeta.hasVbat) return;
+      batteryMetric = "vbat";
+      syncBatteryButtons();
+      draw();
+    }});
+    toggleBatteryLayer.addEventListener("change", () => {{
+      syncBatteryButtons();
+      draw();
+    }});
+    toggleBatteryAutoScale.addEventListener("change", draw);
 
     scrubber.max = Math.max(0, pts.length - 1);
     scrubber.value = pts.length - 1;
@@ -514,11 +671,139 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
       ctx.restore();
     }}
 
-    function drawLabel3D(pos, text, color = "#94a3b8") {{
+    function drawLabel3D(pos, text, color = "#94a3b8", sizeCss = 13, bold = false) {{
+      const dpr = window.devicePixelRatio || 1;
       const p = project(pos[0], pos[1], pos[2]);
+      const px = Math.round(sizeCss * dpr);
+      ctx.save();
+      ctx.font = `${{bold ? "700 " : "500 "}}${{px}}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      ctx.lineJoin = "round";
+      ctx.lineWidth = Math.max(2, 3 * dpr);
+      ctx.strokeStyle = "rgba(15, 23, 42, 0.88)";
+      ctx.strokeText(text, p.sx + 6 * dpr, p.sy - 5 * dpr);
       ctx.fillStyle = color;
-      ctx.font = "11px sans-serif";
-      ctx.fillText(text, p.sx + 4, p.sy - 4);
+      ctx.fillText(text, p.sx + 6 * dpr, p.sy - 5 * dpr);
+      ctx.restore();
+    }}
+
+    function formatBattery(p) {{
+      if (!p) return "brak danych";
+      const parts = [];
+      if (p.bat !== null && p.bat !== undefined) parts.push(`${{p.bat.toFixed(0)}}%`);
+      if (p.vbat !== null && p.vbat !== undefined) parts.push(`${{p.vbat.toFixed(3)}} V`);
+      if (!parts.length) return "brak danych";
+      let txt = parts.length === 2 ? `${{parts[0]}} (${{parts[1]}})` : parts[0];
+      if (p.bstate !== null && p.bstate !== undefined && p.bstate >= 3) {{
+        txt += ` <span class="low-badge">⚠ LOW</span>`;
+      }}
+      return txt;
+    }}
+
+    function getBatteryValue(p) {{
+      if (!p) return null;
+      return batteryMetric === "pct" ? p.bat : p.vbat;
+    }}
+
+    function getBatteryRange() {{
+      const isPct = batteryMetric === "pct";
+      if (!toggleBatteryAutoScale.checked) {{
+        return isPct ? {{ min: 0, max: 100 }} : {{ min: 3.2, max: 4.2 }};
+      }}
+      let minV = isPct ? batMeta.pctMin : batMeta.vbatMin;
+      let maxV = isPct ? batMeta.pctMax : batMeta.vbatMax;
+      if (minV === null || minV === undefined || maxV === null || maxV === undefined) {{
+        return isPct ? {{ min: 0, max: 100 }} : {{ min: 3.2, max: 4.2 }};
+      }}
+      const minSpan = isPct ? 5.0 : 0.1;
+      if (maxV - minV < minSpan) {{
+        const mid = (minV + maxV) / 2;
+        minV = mid - minSpan / 2;
+        maxV = mid + minSpan / 2;
+      }}
+      return {{ min: minV, max: maxV }};
+    }}
+
+    function batteryColor(val, range) {{
+      if (val === null || val === undefined) return "#64748b";
+      const t = Math.max(0, Math.min(1, (val - range.min) / Math.max(1e-6, range.max - range.min)));
+      const stops = [
+        [239, 68, 68],   // #ef4444
+        [249, 115, 22],  // #f97316
+        [234, 179, 8],   // #eab308
+        [132, 204, 22],  // #84cc16
+        [34, 197, 94],   // #22c55e
+      ];
+      const scaled = t * (stops.length - 1);
+      const i0 = Math.min(stops.length - 2, Math.floor(scaled));
+      const f = scaled - i0;
+      const c0 = stops[i0], c1 = stops[i0 + 1];
+      const r = Math.round(c0[0] + (c1[0] - c0[0]) * f);
+      const g = Math.round(c0[1] + (c1[1] - c0[1]) * f);
+      const b = Math.round(c0[2] + (c1[2] - c0[2]) * f);
+      return `rgb(${{r}},${{g}},${{b}})`;
+    }}
+
+    function updateBatteryLabels(range) {{
+      const fmt = v => batteryMetric === "pct" ? `${{v.toFixed(0)}}%` : `${{v.toFixed(2)}}V`;
+      batMinLabel.textContent = fmt(range.min);
+      batMidLabel.textContent = fmt((range.min + range.max) / 2);
+      batMaxLabel.textContent = fmt(range.max);
+    }}
+
+    function drawBatterySparkline(range, focusIdx) {{
+      const w = batteryChart.width, h = batteryChart.height;
+      batCtx.clearRect(0, 0, w, h);
+      const padL = 6, padR = 6, padT = 8, padB = 8;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+      const tMax = Math.max(1e-5, pts[pts.length - 1].t);
+
+      // Linia bazowa
+      batCtx.strokeStyle = "rgba(148,163,184,0.22)";
+      batCtx.lineWidth = 1;
+      batCtx.beginPath();
+      batCtx.moveTo(padL, padT + plotH / 2);
+      batCtx.lineTo(w - padR, padT + plotH / 2);
+      batCtx.stroke();
+
+      let prevX = null, prevY = null;
+      batCtx.lineWidth = 1.8;
+      for (let i = 0; i <= activeIdx; i++) {{
+        const val = getBatteryValue(pts[i]);
+        if (val === null || val === undefined) {{ prevX = null; prevY = null; continue; }}
+        const x = padL + (pts[i].t / tMax) * plotW;
+        const norm = Math.max(0, Math.min(1, (val - range.min) / Math.max(1e-6, range.max - range.min)));
+        const y = padT + (1 - norm) * plotH;
+        if (prevX !== null) {{
+          batCtx.strokeStyle = batteryColor(val, range);
+          batCtx.beginPath();
+          batCtx.moveTo(prevX, prevY);
+          batCtx.lineTo(x, y);
+          batCtx.stroke();
+        }}
+        prevX = x;
+        prevY = y;
+      }}
+
+      const pf = pts[focusIdx];
+      const fv = getBatteryValue(pf);
+      if (pf) {{
+        const fx = padL + (pf.t / tMax) * plotW;
+        batCtx.strokeStyle = "rgba(226,232,240,0.45)";
+        batCtx.lineWidth = 1;
+        batCtx.beginPath();
+        batCtx.moveTo(fx, 2);
+        batCtx.lineTo(fx, h - 2);
+        batCtx.stroke();
+        if (fv !== null && fv !== undefined) {{
+          const norm = Math.max(0, Math.min(1, (fv - range.min) / Math.max(1e-6, range.max - range.min)));
+          const fy = padT + (1 - norm) * plotH;
+          batCtx.fillStyle = "#ffffff";
+          batCtx.beginPath();
+          batCtx.arc(fx, fy, 3.2, 0, Math.PI * 2);
+          batCtx.fill();
+        }}
+      }}
     }}
 
     function updateReadout(idx) {{
@@ -530,7 +815,8 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
         `Czas: <strong>${{p.t.toFixed(3)}} s</strong><br/>` +
         `Pozycja: <strong>[${{p.x.toFixed(3)}}, ${{p.y.toFixed(3)}}, ${{p.z.toFixed(3)}}] m</strong><br/>` +
         `Komenda: <strong>${{p.cmd}}</strong> (${{p.state}})<br/>` +
-        `Gest: <strong>${{p.gest}}</strong> (${{p.conf.toFixed(0)}}%)`;
+        `Gest: <strong>${{p.gest}}</strong> (${{p.conf.toFixed(0)}}%)<br/>` +
+        `Bateria: <strong>${{formatBattery(p)}}</strong>`;
     }}
 
     function draw() {{
@@ -557,12 +843,24 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
           drawLine3D([bx0, gy, bz0], [bx1, gy, bz0], "rgba(148,163,184,0.16)", 1);
         }}
         // Osie XYZ z początku pudełka
-        drawLine3D([bx0, by0, bz0], [bx1, by0, bz0], "#ef4444", 1.8);
-        drawLine3D([bx0, by0, bz0], [bx0, by1, bz0], "#22c55e", 1.8);
-        drawLine3D([bx0, by0, bz0], [bx0, by0, bz1], "#38bdf8", 1.8);
-        drawLabel3D([bx1, by0, bz0], `X (${{bx1.toFixed(2)}}m)`, "#fca5a5");
-        drawLabel3D([bx0, by1, bz0], `Y (${{by1.toFixed(2)}}m)`, "#86efac");
-        drawLabel3D([bx0, by0, bz1], `Z (${{bz1.toFixed(2)}}m)`, "#7dd3fc");
+        drawLine3D([bx0, by0, bz0], [bx1, by0, bz0], "#ef4444", 2.0 * dpr);
+        drawLine3D([bx0, by0, bz0], [bx0, by1, bz0], "#22c55e", 2.0 * dpr);
+        drawLine3D([bx0, by0, bz0], [bx0, by0, bz1], "#38bdf8", 2.0 * dpr);
+
+        // Podziałki odległości wzdłuż osi X, Y, Z
+        const tickFracs = [0.25, 0.5, 0.75];
+        for (const f of tickFracs) {{
+          const tx = bx0 + (bx1 - bx0) * f;
+          const ty = by0 + (by1 - by0) * f;
+          const tz = bz0 + (bz1 - bz0) * f;
+          drawLabel3D([tx, by0, bz0], `${{tx.toFixed(2)}}m`, "rgba(252,165,165,0.85)", 11, false);
+          drawLabel3D([bx0, ty, bz0], `${{ty.toFixed(2)}}m`, "rgba(134,239,172,0.85)", 11, false);
+          drawLabel3D([bx0, by0, tz], `${{tz.toFixed(2)}}m`, "rgba(125,211,252,0.85)", 11, false);
+        }}
+
+        drawLabel3D([bx1, by0, bz0], `X (${{bx1.toFixed(2)}} m)`, "#fca5a5", 14, true);
+        drawLabel3D([bx0, by1, bz0], `Y (${{by1.toFixed(2)}} m)`, "#86efac", 14, true);
+        drawLabel3D([bx0, by0, bz1], `Z (${{bz1.toFixed(2)}} m)`, "#7dd3fc", 14, true);
       }}
 
       // Rzut na podłogę
@@ -584,7 +882,10 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
         ctx.restore();
       }}
 
-      // Trajektoria 3D segmentami wg komend
+      const useBatteryLayer = toggleBatteryLayer.checked && hasBatteryData;
+      const batRange = useBatteryLayer ? getBatteryRange() : null;
+
+      // Trajektoria 3D segmentami wg komend lub wg poziomu/napięcia baterii
       screenPts = new Array(pts.length);
       for (let i = 0; i <= activeIdx; i++) {{
         screenPts[i] = project(pts[i].x, pts[i].y, pts[i].z);
@@ -595,7 +896,12 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
         const a = pts[i], b = pts[i + 1];
         if (hiddenCmds.has(a.cmd) && hiddenCmds.has(b.cmd)) continue;
         const pa = screenPts[i], pb = screenPts[i + 1];
-        ctx.strokeStyle = colors[a.cmd] || "#ffffff";
+        if (useBatteryLayer) {{
+          const val = getBatteryValue(a) !== null ? getBatteryValue(a) : getBatteryValue(b);
+          ctx.strokeStyle = batteryColor(val, batRange);
+        }} else {{
+          ctx.strokeStyle = colors[a.cmd] || "#ffffff";
+        }}
         ctx.lineWidth = 3.2;
         ctx.beginPath();
         ctx.moveTo(pa.sx, pa.sy);
@@ -633,7 +939,12 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
         ctx.arc(ph.sx, ph.sy, 9, 0, Math.PI * 2);
         ctx.stroke();
       }}
-      updateReadout(hoverIdx >= 0 ? hoverIdx : activeIdx);
+      const focusIdx = hoverIdx >= 0 ? hoverIdx : activeIdx;
+      updateReadout(focusIdx);
+      if (useBatteryLayer) {{
+        updateBatteryLabels(batRange);
+        drawBatterySparkline(batRange, focusIdx);
+      }}
     }}
 
     // Obsługa myszy (obracanie, pan, zoom, hover)
@@ -679,12 +990,13 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
       if (best >= 0) {{
         const p = pts[best];
         tooltip.style.display = "block";
-        tooltip.style.left = Math.min(rect.width - 210, e.clientX - rect.left + 14) + "px";
-        tooltip.style.top = Math.min(rect.height - 95, e.clientY - rect.top + 14) + "px";
+        tooltip.style.left = Math.min(rect.width - 230, e.clientX - rect.left + 14) + "px";
+        tooltip.style.top = Math.min(rect.height - 120, e.clientY - rect.top + 14) + "px";
         tooltip.innerHTML =
           `<strong>t = ${{p.t.toFixed(3)}} s</strong> (${{p.cmd}})<br/>` +
           `XYZ: [${{p.x.toFixed(3)}}, ${{p.y.toFixed(3)}}, ${{p.z.toFixed(3)}}] m<br/>` +
-          `Gest: ${{p.gest}} (${{p.conf.toFixed(0)}}%)`;
+          `Gest: ${{p.gest}} (${{p.conf.toFixed(0)}}%)<br/>` +
+          `Bateria: <strong>${{formatBattery(p)}}</strong>`;
       }} else {{
         tooltip.style.display = "none";
       }}
@@ -735,8 +1047,14 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
 
 
 def plot_time_series(df: pd.DataFrame, out_path: Path = None, show: bool = True, close_fig: bool = True):
-    """Przebiegi współrzędnych X, Y, Z w czasie z naniesionymi przedziałami komend."""
-    fig, axes = plt.subplots(3, 1, figsize=(12, 9), sharex=True)
+    """Przebiegi współrzędnych X, Y, Z (oraz baterii jeśli dostępna) w czasie z przedziałami komend."""
+    vbat, pct, _ = _extract_battery_series(df)
+    has_vbat = vbat.notna().any()
+    has_pct = pct.notna().any()
+    has_bat = bool(has_vbat or has_pct)
+    n_rows = 4 if has_bat else 3
+
+    fig, axes = plt.subplots(n_rows, 1, figsize=(12, 11 if has_bat else 9), sharex=True)
 
     t = df["time_rel"]
 
@@ -750,8 +1068,22 @@ def plot_time_series(df: pd.DataFrame, out_path: Path = None, show: bool = True,
 
     axes[2].plot(t, df["pos_z"], color="#d62728", linewidth=1.5, label="Wysokość Z")
     axes[2].set_ylabel("Z [m]", fontsize=11)
-    axes[2].set_xlabel("Czas względny [s]", fontsize=11)
     axes[2].grid(True, linestyle="--", alpha=0.5)
+
+    if has_bat:
+        ax_bat = axes[3]
+        if has_vbat:
+            ax_bat.plot(t, vbat, color="#0284c7", linewidth=1.6, label="Napięcie [V]")
+            ax_bat.set_ylabel("Napięcie [V]", fontsize=11, color="#0284c7")
+        if has_pct:
+            ax_pct = ax_bat.twinx() if has_vbat else ax_bat
+            ax_pct.plot(t, pct, color="#16a34a", linewidth=1.4, linestyle="--", label="Naładowanie [%]")
+            ax_pct.set_ylabel("Naładowanie [%]", fontsize=11, color="#16a34a")
+            ax_pct.set_ylim(0, 105)
+        ax_bat.grid(True, linestyle="--", alpha=0.5)
+        ax_bat.set_xlabel("Czas względny [s]", fontsize=11)
+    else:
+        axes[2].set_xlabel("Czas względny [s]", fontsize=11)
 
     # Zaznaczenie przedziałów czasowych komend w tle + legenda kolorów
     change_indices = df.index[df["command"] != df["command"].shift()].tolist() + [len(df) - 1]
@@ -850,6 +1182,14 @@ def print_flight_statistics(df: pd.DataFrame):
     print(f"   Średnia prędkość:         {m['mean_speed']:.2f} m/s ({m['mean_speed']*100:.0f} cm/s)")
     print(f"   Maksymalna prędkość:      {m['max_speed']:.2f} m/s ({m['max_speed']*100:.0f} cm/s)")
     print(f"   Średnia wysokość Z:       {m['z_mean']:.2f} m (odch. std: {m['z_std']:.3f} m)")
+    bat = m.get("battery", {})
+    if bat.get("hasPct") or bat.get("hasVbat"):
+        parts = []
+        if bat.get("hasPct"):
+            parts.append(f"{bat['pctStart']:.0f}% → {bat['pctEnd']:.0f}% (min {bat['pctMin']:.0f}%)")
+        if bat.get("hasVbat"):
+            parts.append(f"{bat['vbatStart']:.2f} → {bat['vbatEnd']:.2f} V (min {bat['vbatMin']:.2f} V)")
+        print(f"   Bateria (lot):            {' | '.join(parts)}")
     print(f"   Wykonane komendy:         {m['commands']}")
 
     if "flight_state" in df.columns:

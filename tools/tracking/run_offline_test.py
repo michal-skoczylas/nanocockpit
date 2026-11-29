@@ -67,11 +67,18 @@ def main():
         (1.0, "LANDED", "idle", "none", 0.0),
     ]
 
+    total_mission_s = sum(d for d, _, _, _, _ in mission_timeline)
+    mission_t0 = time.time()
+
     for duration, state, cmd, gesture, conf in mission_timeline:
         t_end = time.time() + duration
         print(f"   ▶ Stan: {state:<11} | Komenda: {cmd:<9} | Gest: {gesture:<9} ({duration}s)")
         while time.time() < t_end:
             now = time.time()
+            progress = min(1.0, max(0.0, (now - mission_t0) / max(1e-3, total_mission_s)))
+            sag = 0.05 if cmd in ("takeoff", "up", "forward") else (0.03 if state == "FLYING" else 0.0)
+            sim_vbat = round(4.12 - 0.38 * progress - sag, 3)
+            sim_pct = round(95.0 - 37.0 * progress, 1)
             payload = {
                 "flight_state": state,
                 "active_command": cmd,
@@ -80,6 +87,9 @@ def main():
                 "gesture_conf": conf,
                 "gesture_timestamp": now,
                 "window_status": f"{gesture.upper()}: 8/10" if gesture != "none" else "brak",
+                "battery_vbat": sim_vbat,
+                "battery_pct": sim_pct,
+                "battery_state": 0,
                 "timestamp": now,
             }
             try:

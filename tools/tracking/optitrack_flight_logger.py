@@ -45,6 +45,9 @@ class TelemetryReceiver(threading.Thread):
             "gesture_conf": 0.0,
             "gesture_timestamp": 0.0,
             "window_status": "brak",
+            "battery_vbat": None,
+            "battery_pct": None,
+            "battery_state": None,
             "sender_timestamp": 0.0,
         }
 
@@ -75,6 +78,12 @@ class TelemetryReceiver(threading.Thread):
                     self.latest_state["gesture_conf"] = float(payload.get("gesture_conf", 0.0))
                     self.latest_state["gesture_timestamp"] = float(payload.get("gesture_timestamp", now))
                     self.latest_state["window_status"] = str(payload.get("window_status", ""))
+                    raw_vbat = payload.get("battery_vbat")
+                    raw_pct = payload.get("battery_pct")
+                    raw_bstate = payload.get("battery_state")
+                    self.latest_state["battery_vbat"] = float(raw_vbat) if raw_vbat is not None else None
+                    self.latest_state["battery_pct"] = float(raw_pct) if raw_pct is not None else None
+                    self.latest_state["battery_state"] = int(raw_bstate) if raw_bstate is not None else None
                     self.latest_state["sender_timestamp"] = float(payload.get("timestamp", now))
             except socket.timeout:
                 continue
@@ -122,6 +131,9 @@ class OptiTrackFlightLogger:
         "cmd_age_s",           # Czas [s] od wydania aktualnej komendy
         "gesture_age_s",       # Czas [s] od ostatniej detekcji gestu
         "telemetry_connected", # Flaga połączenia z kontrolerem gestów (1/0)
+        "battery_vbat",        # Napięcie akumulatora Crazyflie [V] (pm.vbat)
+        "battery_pct",         # Poziom naładowania akumulatora Crazyflie [%] (pm.batteryLevel)
+        "battery_state",       # Stan układu zasilania Crazyflie (pm.state)
     ]
 
     def __init__(
@@ -177,6 +189,16 @@ class OptiTrackFlightLogger:
         self.command_history: List[Dict[str, Any]] = []
         self.last_logged_command = None
         self.gesture_counts: Dict[str, int] = {}
+        self.battery_stats: Dict[str, Optional[float]] = {
+            "vbat_start": None,
+            "vbat_end": None,
+            "vbat_min": None,
+            "vbat_max": None,
+            "pct_start": None,
+            "pct_end": None,
+            "pct_min": None,
+            "pct_max": None,
+        }
 
     def _parse_optitrack_packet(self, data: bytes) -> Optional[Dict[str, Any]]:
         """Parsuje pakiet JSON z OptiTracka."""
@@ -294,6 +316,28 @@ class OptiTrackFlightLogger:
                 if cur_gest and cur_gest != "none":
                     self.gesture_counts[cur_gest] = self.gesture_counts.get(cur_gest, 0) + 1
 
+                vbat = telem["battery_vbat"]
+                bat_pct = telem["battery_pct"]
+                bat_state = telem["battery_state"]
+                if vbat is not None:
+                    if self.battery_stats["vbat_start"] is None:
+                        self.battery_stats["vbat_start"] = vbat
+                        self.battery_stats["vbat_min"] = vbat
+                        self.battery_stats["vbat_max"] = vbat
+                    else:
+                        self.battery_stats["vbat_min"] = min(self.battery_stats["vbat_min"], vbat)
+                        self.battery_stats["vbat_max"] = max(self.battery_stats["vbat_max"], vbat)
+                    self.battery_stats["vbat_end"] = vbat
+                if bat_pct is not None:
+                    if self.battery_stats["pct_start"] is None:
+                        self.battery_stats["pct_start"] = bat_pct
+                        self.battery_stats["pct_min"] = bat_pct
+                        self.battery_stats["pct_max"] = bat_pct
+                    else:
+                        self.battery_stats["pct_min"] = min(self.battery_stats["pct_min"], bat_pct)
+                        self.battery_stats["pct_max"] = max(self.battery_stats["pct_max"], bat_pct)
+                    self.battery_stats["pct_end"] = bat_pct
+
                 # Zapis wiersza CSV przez csv_writer
                 row = [
                     f"{now:.6f}",
@@ -316,6 +360,9 @@ class OptiTrackFlightLogger:
                     f"{cmd_age:.3f}",
                     f"{gesture_age:.3f}",
                     1 if telem["telemetry_connected"] else 0,
+                    f"{vbat:.3f}" if vbat is not None else "",
+                    f"{bat_pct:.1f}" if bat_pct is not None else "",
+                    str(bat_state) if bat_state is not None else "",
                 ]
                 self.csv_writer.writerow(row)
                 self.sample_count += 1
@@ -324,10 +371,18 @@ class OptiTrackFlightLogger:
                 if now - last_print_time >= 0.5:
                     hz = self.sample_count / (time_rel + 1e-5)
                     t_status = "🟢 POŁĄCZONY" if telem["telemetry_connected"] else "🔴 BRAK KONTROLERA"
+                    if bat_pct is not None and vbat is not None:
+                        bat_str = f"{bat_pct:.0f}% ({vbat:.2f}V)"
+                    elif vbat is not None:
+                        bat_str = f"{vbat:.2f}V"
+                    elif bat_pct is not None:
+                        bat_str = f"{bat_pct:.0f}%"
+                    else:
+                        bat_str = "--"
                     print(
                         f"\r⏱️ {time_rel:5.1f}s | OT: {hz:5.1f}Hz | "
                         f"XYZ: [{ot_data['pos_x']:+.2f}, {ot_data['pos_y']:+.2f}, {ot_data['pos_z']:+.2f}]m | "
-                        f"Komenda: {cur_cmd:<8} | Gest: {cur_gest:<8} | Telemetria: {t_status}",
+                        f"Bat: {bat_str:<13} | Komenda: {cur_cmd:<8} | Gest: {cur_gest:<8} | Telemetria: {t_status}",
                         end="",
                         flush=True,
                     )
@@ -371,6 +426,12 @@ class OptiTrackFlightLogger:
             "command_history": self.command_history,
             "gesture_occurrences": self.gesture_counts,
         }
+        if self.battery_stats["vbat_start"] is not None or self.battery_stats["pct_start"] is not None:
+            meta["battery"] = {
+                k: (round(v, 3) if isinstance(v, float) else v)
+                for k, v in self.battery_stats.items()
+                if v is not None
+            }
 
         with open(self.meta_path, "w", encoding="utf-8") as f:
             json.dump(meta, f, indent=2, ensure_ascii=False)
