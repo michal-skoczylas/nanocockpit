@@ -93,3 +93,14 @@ Dla dowolnej sesji lotu uruchom:
 ```bash
 python3 plot_flight_data.py --csv flight_logs/flight_session_XXXXXXXX_XXXXXX.csv --save --show
 ```
+
+Możesz także nałożyć tor przeszkód 3D z pliku STEP (`.stp` / `.step`, np. wyeksportowanego z DroneTrack CAD 3D) zarówno na wykres PNG, jak i na interaktywny widok HTML:
+```bash
+python3 plot_flight_data.py \
+  --csv flight_logs/flight_session_XXXXXXXX_XXXXXX.csv \
+  --step ../../../tools/bramka_slalom_3d.stp \
+  --step-offset 0.0 0.0 0.0 \
+  --step-yaw 0 \
+  --open
+```
+* W wygenerowanym pliku `*_traj3d.html` możesz także wczytać plik `.stp` bezpośrednio w przeglądarce (`📂 Wczytaj plik .stp`) oraz na żywo regulować jego krycie, przesunięcie `ΔX/ΔY/ΔZ` i obrót wokół osi Z.

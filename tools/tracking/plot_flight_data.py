@@ -23,6 +23,12 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from matplotlib.patches import Patch
 from mpl_toolkits.mplot3d import Axes3D  # noqa: F401
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+_TRACKING_DIR = str(Path(__file__).resolve().parent)
+if _TRACKING_DIR not in sys.path:
+    sys.path.insert(0, _TRACKING_DIR)
+from step_loader import load_step_obstacles
 
 
 # Spójna paleta kolorów dla komend ruchu i gestów
@@ -117,13 +123,39 @@ def _downsample_for_html(df: pd.DataFrame, max_points: int = 2500) -> pd.DataFra
     return df.iloc[sorted(keep_idx)].reset_index(drop=True)
 
 
-def plot_trajectory_3d(df: pd.DataFrame, out_path: Path = None, show: bool = True, close_fig: bool = True):
-    """Wykres 3D trajektorii lotu - ciągła linia ze zmianą kolorów wg komend."""
+def plot_trajectory_3d(
+    df: pd.DataFrame,
+    out_path: Path = None,
+    show: bool = True,
+    close_fig: bool = True,
+    obstacles: dict = None,
+):
+    """Wykres 3D trajektorii lotu - ciągła linia ze zmianą kolorów wg komend (opcjonalnie z przeszkodami STEP)."""
     fig = plt.figure(figsize=(11, 8))
     ax = fig.add_subplot(111, projection="3d")
 
+    has_obstacles = bool(obstacles and obstacles.get("faces") and obstacles.get("vertices"))
+
     # 1. Rzut trajektorii na płaszczyznę podłogi (cień pomocniczy do percepcji 3D)
     z_floor = max(0.0, float(df["pos_z"].min()) - 0.05)
+    if has_obstacles:
+        bmin = obstacles["bounds"]["min"]
+        bmax = obstacles["bounds"]["max"]
+        z_floor = min(z_floor, float(bmin[2]))
+
+    if has_obstacles:
+        verts = obstacles["vertices"]
+        polys = [[verts[i] for i in face] for face in obstacles["faces"]]
+        poly_col = Poly3DCollection(
+            polys,
+            facecolors="#f59e0b",
+            edgecolors="#92400e",
+            linewidths=0.45,
+            alpha=0.25,
+            zorder=1,
+        )
+        ax.add_collection3d(poly_col)
+
     ax.plot(
         df["pos_x"],
         df["pos_y"],
@@ -178,10 +210,25 @@ def plot_trajectory_3d(df: pd.DataFrame, out_path: Path = None, show: bool = Tru
         color="#ff0000", s=140, marker="X", edgecolor="black", linewidth=1.5, label="Koniec lotu", zorder=10
     )
 
-    # Zachowanie proporcji metrycznych 1:1:1 osi X, Y, Z
-    span_x = max(0.15, float(df["pos_x"].max() - df["pos_x"].min()))
-    span_y = max(0.15, float(df["pos_y"].max() - df["pos_y"].min()))
-    span_z = max(0.15, float(df["pos_z"].max() - z_floor))
+    # Zachowanie proporcji metrycznych 1:1:1 osi X, Y, Z (z uwzględnieniem ewentualnych przeszkód)
+    x_min, x_max = float(df["pos_x"].min()), float(df["pos_x"].max())
+    y_min, y_max = float(df["pos_y"].min()), float(df["pos_y"].max())
+    z_max = float(df["pos_z"].max())
+    if has_obstacles:
+        x_min = min(x_min, float(bmin[0]))
+        x_max = max(x_max, float(bmax[0]))
+        y_min = min(y_min, float(bmin[1]))
+        y_max = max(y_max, float(bmax[1]))
+        z_max = max(z_max, float(bmax[2]))
+
+    span_x = max(0.15, x_max - x_min)
+    span_y = max(0.15, y_max - y_min)
+    span_z = max(0.15, z_max - z_floor)
+    if has_obstacles:
+        pad_x, pad_y, pad_z = span_x * 0.04, span_y * 0.04, span_z * 0.04
+        ax.set_xlim(x_min - pad_x, x_max + pad_x)
+        ax.set_ylim(y_min - pad_y, y_max + pad_y)
+        ax.set_zlim(z_floor, z_max + pad_z)
     ax.set_box_aspect((span_x, span_y, span_z))
 
     ax.set_title("Trajektoria 3D Drona w Przestrzeni OptiTrack (Ciągła Trasa)", fontsize=14, fontweight="bold", pad=15)
@@ -189,7 +236,18 @@ def plot_trajectory_3d(df: pd.DataFrame, out_path: Path = None, show: bool = Tru
     ax.set_ylabel("Y [m]", fontsize=11, labelpad=8)
     ax.set_zlabel("Wysokość Z [m]", fontsize=11, labelpad=8)
     ax.grid(True, linestyle="--", alpha=0.4)
-    ax.legend(loc="upper left", bbox_to_anchor=(1.05, 1.0), fontsize=9)
+
+    handles, _ = ax.get_legend_handles_labels()
+    if has_obstacles:
+        handles.append(
+            Patch(
+                facecolor="#f59e0b",
+                edgecolor="#92400e",
+                alpha=0.35,
+                label=f"Przeszkody: {obstacles.get('name', 'STEP')}",
+            )
+        )
+    ax.legend(handles=handles, loc="upper left", bbox_to_anchor=(1.05, 1.0), fontsize=9)
     plt.tight_layout()
 
     if out_path:
@@ -202,8 +260,8 @@ def plot_trajectory_3d(df: pd.DataFrame, out_path: Path = None, show: bool = Tru
     return fig
 
 
-def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = None) -> Path:
-    """Generuje samodzielny, interaktywny wykres 3D HTML (obracanie, zoom, pan, tooltipy, odtwarzanie, warstwa baterii)."""
+def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = None, obstacles: dict = None) -> Path:
+    """Generuje samodzielny, interaktywny wykres 3D HTML (obracanie, zoom, pan, tooltipy, odtwarzanie, warstwa baterii i przeszkody STEP)."""
     ds = _downsample_for_html(df, max_points=2500)
     metrics = _compute_metrics(df)
     ds_vbat, ds_pct, ds_bstate = _extract_battery_series(ds)
@@ -238,6 +296,7 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
             "colors": cmd_palette,
             "zFloor": z_floor,
             "battery": metrics["battery"],
+            "obstacles": obstacles,
             "metrics": {
                 "duration": round(metrics["duration"], 2),
                 "distance": round(metrics["distance"], 2),
@@ -327,7 +386,7 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
     }}
     #viewport:active {{ cursor: grabbing; }}
     aside {{
-      width: 260px;
+      width: 280px;
       background: var(--panel);
       border-left: 1px solid var(--border);
       padding: 12px;
@@ -407,6 +466,66 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
       color: #fca5a5;
       font-weight: 700;
     }}
+    .obstacle-panel {{
+      margin-top: 6px;
+      padding: 8px;
+      border-radius: 6px;
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }}
+    .obstacle-meta {{
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.35;
+      word-break: break-word;
+    }}
+    .obstacle-meta strong {{ color: #fbbf24; }}
+    .obstacle-row {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--muted);
+    }}
+    .obstacle-row input[type="range"] {{
+      flex: 1;
+      accent-color: #f59e0b;
+    }}
+    .xyz-grid {{
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+    }}
+    .num-field {{
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font-size: 10px;
+      color: var(--muted);
+    }}
+    .num-field input {{
+      width: 100%;
+      background: #0f172a;
+      color: var(--text);
+      border: 1px solid #475569;
+      border-radius: 4px;
+      padding: 3px 5px;
+      font-size: 11px;
+    }}
+    .yaw-row {{
+      display: flex;
+      align-items: flex-end;
+      gap: 6px;
+    }}
+    .yaw-row .num-field {{ flex: 1; }}
+    .btn-small {{
+      padding: 4px 8px;
+      font-size: 11px;
+    }}
     .hint {{
       color: var(--muted);
       font-size: 11px;
@@ -483,6 +602,31 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
           </div>
           <canvas id="batteryChart" width="218" height="74"></canvas>
         </div>
+        <label class="legend-item" id="obstacleLayerLabel"><input type="checkbox" id="toggleObstacles" /> Przeszkody 3D (STEP)</label>
+        <div class="obstacle-panel" id="obstaclePanel">
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button type="button" id="btnLoadStep" class="btn-small" style="flex:1;">📂 Wczytaj plik .stp</button>
+            <input type="file" id="stepFileInput" accept=".stp,.step" style="display:none;" />
+          </div>
+          <div class="obstacle-meta" id="obstacleMeta">Brak wczytanego toru przeszkód</div>
+          <div id="obstacleControls" style="display:none; flex-direction:column; gap:7px;">
+            <div class="obstacle-row">
+              <span>Krycie</span>
+              <input type="range" id="obstacleAlpha" min="0.1" max="0.9" step="0.02" value="0.42" />
+              <span id="obstacleAlphaVal">42%</span>
+            </div>
+            <label class="legend-item" style="padding:2px 0;"><input type="checkbox" id="toggleObstacleBounds" checked /> Uwzględnij przeszkody w skali</label>
+            <div class="xyz-grid">
+              <label class="num-field">ΔX [m]<input type="number" id="obsDx" step="0.05" value="0" /></label>
+              <label class="num-field">ΔY [m]<input type="number" id="obsDy" step="0.05" value="0" /></label>
+              <label class="num-field">ΔZ [m]<input type="number" id="obsDz" step="0.05" value="0" /></label>
+            </div>
+            <div class="yaw-row">
+              <label class="num-field">Obrót Z [°]<input type="number" id="obsYaw" step="5" value="0" /></label>
+              <button type="button" id="btnResetObs" class="btn-small">Resetuj pozycję</button>
+            </div>
+          </div>
+        </div>
       </div>
       <div id="cursorInfo" style="border-top:1px solid var(--border); padding-top:10px;"></div>
       <div class="hint">
@@ -510,37 +654,39 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
     const hasBatteryData = Boolean(batMeta.hasPct || batMeta.hasVbat);
 
     const statsBar = document.getElementById("statsBar");
-    let statsHtml =
-      `<span>Czas: <strong>${{DATA.metrics.duration}} s</strong></span>` +
-      `<span>Dystans: <strong>${{DATA.metrics.distance}} m</strong></span>` +
-      `<span>Śr. prędkość: <strong>${{DATA.metrics.meanSpeed}} m/s</strong></span>` +
-      `<span>Śr. Z: <strong>${{DATA.metrics.zMean}} m</strong></span>` +
-      `<span>Próbki: <strong>${{DATA.metrics.samples}}</strong></span>`;
-    if (hasBatteryData) {{
-      const batParts = [];
-      if (batMeta.hasPct && batMeta.pctStart !== null && batMeta.pctEnd !== null) {{
-        batParts.push(`${{batMeta.pctStart.toFixed(0)}}% → ${{batMeta.pctEnd.toFixed(0)}}%`);
+    function renderStatsBar() {{
+      let statsHtml =
+        `<span>Czas: <strong>${{DATA.metrics.duration}} s</strong></span>` +
+        `<span>Dystans: <strong>${{DATA.metrics.distance}} m</strong></span>` +
+        `<span>Śr. prędkość: <strong>${{DATA.metrics.meanSpeed}} m/s</strong></span>` +
+        `<span>Śr. Z: <strong>${{DATA.metrics.zMean}} m</strong></span>` +
+        `<span>Próbki: <strong>${{DATA.metrics.samples}}</strong></span>`;
+      if (hasBatteryData) {{
+        const batParts = [];
+        if (batMeta.hasPct && batMeta.pctStart !== null && batMeta.pctEnd !== null) {{
+          batParts.push(`${{batMeta.pctStart.toFixed(0)}}% → ${{batMeta.pctEnd.toFixed(0)}}%`);
+        }}
+        if (batMeta.hasVbat && batMeta.vbatStart !== null && batMeta.vbatEnd !== null) {{
+          batParts.push(`${{batMeta.vbatStart.toFixed(2)}} → ${{batMeta.vbatEnd.toFixed(2)}} V`);
+        }}
+        if (batParts.length) {{
+          statsHtml += `<span>Bateria: <strong>${{batParts.join(" · ")}}</strong></span>`;
+        }}
       }}
-      if (batMeta.hasVbat && batMeta.vbatStart !== null && batMeta.vbatEnd !== null) {{
-        batParts.push(`${{batMeta.vbatStart.toFixed(2)}} → ${{batMeta.vbatEnd.toFixed(2)}} V`);
+      if (activeObstacles) {{
+        statsHtml += `<span>Przeszkody: <strong>${{activeObstacles.name}} (${{activeObstacles.solidCount}} brył)</strong></span>`;
       }}
-      if (batParts.length) {{
-        statsHtml += `<span>Bateria: <strong>${{batParts.join(" · ")}}</strong></span>`;
-      }}
+      statsBar.innerHTML = statsHtml;
     }}
-    statsBar.innerHTML = statsHtml;
 
-    // Oblicz wspólny środek i skalę metryczną 1:1:1
+    // Stan przeszkód STEP i wspólne granice sceny 1:1:1
+    let activeObstacles = DATA.obstacles || null;
+    let obsDx = 0, obsDy = 0, obsDz = 0, obsYawDeg = 0;
+    let obsCacheKey = null;
+    let obsTransformed = null;
+
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = zFloor, maxZ = -Infinity;
-    for (const p of pts) {{
-      if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
-      if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
-      if (p.z < minZ) minZ = p.z; if (p.z > maxZ) maxZ = p.z;
-    }}
-    const cx = (minX + maxX) / 2;
-    const cy = (minY + maxY) / 2;
-    const cz = (minZ + maxZ) / 2;
-    const maxSpan = Math.max(0.3, maxX - minX, maxY - minY, maxZ - minZ);
+    let cx = 0, cy = 0, cz = 0, maxSpan = 0.3, activeZFloor = zFloor;
 
     const hiddenCmds = new Set();
     const legendEl = document.getElementById("legend");
@@ -576,6 +722,439 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
     const batMaxLabel = document.getElementById("batMaxLabel");
     const batteryChart = document.getElementById("batteryChart");
     const batCtx = batteryChart.getContext("2d");
+
+    const toggleObstacles = document.getElementById("toggleObstacles");
+    const btnLoadStep = document.getElementById("btnLoadStep");
+    const stepFileInput = document.getElementById("stepFileInput");
+    const obstacleMeta = document.getElementById("obstacleMeta");
+    const obstacleControls = document.getElementById("obstacleControls");
+    const obstacleAlpha = document.getElementById("obstacleAlpha");
+    const obstacleAlphaVal = document.getElementById("obstacleAlphaVal");
+    const toggleObstacleBounds = document.getElementById("toggleObstacleBounds");
+    const obsDxInput = document.getElementById("obsDx");
+    const obsDyInput = document.getElementById("obsDy");
+    const obsDzInput = document.getElementById("obsDz");
+    const obsYawInput = document.getElementById("obsYaw");
+    const btnResetObs = document.getElementById("btnResetObs");
+
+    function stripStepComments(text) {{
+      let out = "";
+      let inStr = false;
+      for (let i = 0; i < text.length; i++) {{
+        const ch = text[i];
+        if (ch === "'") {{
+          inStr = !inStr;
+          out += ch;
+        }} else if (!inStr && ch === "/" && text[i + 1] === "*") {{
+          const end = text.indexOf("*/", i + 2);
+          i = end === -1 ? text.length : end + 1;
+        }} else {{
+          out += ch;
+        }}
+      }}
+      return out;
+    }}
+
+    function splitStepRecords(section) {{
+      const records = [];
+      let buf = "";
+      let inStr = false;
+      for (let i = 0; i < section.length; i++) {{
+        const ch = section[i];
+        if (ch === "'") {{
+          if (inStr && section[i + 1] === "'") {{
+            buf += "''";
+            i++;
+            continue;
+          }}
+          inStr = !inStr;
+          buf += ch;
+        }} else if (ch === ";" && !inStr) {{
+          const rec = buf.trim();
+          if (rec) records.push(rec);
+          buf = "";
+        }} else {{
+          buf += ch;
+        }}
+      }}
+      const tail = buf.trim();
+      if (tail) records.push(tail);
+      return records;
+    }}
+
+    function splitTopLevelArgs(argsStr) {{
+      const parts = [];
+      let buf = "";
+      let depth = 0;
+      let inStr = false;
+      for (let i = 0; i < argsStr.length; i++) {{
+        const ch = argsStr[i];
+        if (ch === "'") {{
+          if (inStr && argsStr[i + 1] === "'") {{
+            buf += "''";
+            i++;
+            continue;
+          }}
+          inStr = !inStr;
+          buf += ch;
+        }} else if (!inStr) {{
+          if (ch === "(") {{ depth++; buf += ch; }}
+          else if (ch === ")") {{ depth = Math.max(0, depth - 1); buf += ch; }}
+          else if (ch === "," && depth === 0) {{ parts.push(buf.trim()); buf = ""; }}
+          else buf += ch;
+        }} else {{
+          buf += ch;
+        }}
+      }}
+      const tail = buf.trim();
+      if (tail) parts.push(tail);
+      return parts;
+    }}
+
+    function parseIdList(expr) {{
+      const ids = [];
+      const re = /#(\\d+)/g;
+      let m;
+      while ((m = re.exec(expr)) !== null) ids.push(parseInt(m[1], 10));
+      return ids;
+    }}
+
+    function parseSingleId(expr) {{
+      const m = /#(\\d+)/.exec(expr);
+      return m ? parseInt(m[1], 10) : null;
+    }}
+
+    function detectUnitScale(text) {{
+      const m = /SI_UNIT\\s*\\(\\s*([^,)]*)\\s*,\\s*\\.METRE\\.\\s*\\)/i.exec(text);
+      if (!m) return 0.001;
+      const p = m[1].trim().toUpperCase();
+      const map = {{
+        ".MILLI.": 1e-3, ".CENTI.": 1e-2, ".DECI.": 1e-1,
+        ".MICRO.": 1e-6, ".KILO.": 1e3, "$": 1.0, "": 1.0
+      }};
+      return map[p] !== undefined ? map[p] : 0.001;
+    }}
+
+    function computeNewellNormal(poly) {{
+      let nx = 0, ny = 0, nz = 0;
+      const m = poly.length;
+      for (let i = 0; i < m; i++) {{
+        const a = poly[i], b = poly[(i + 1) % m];
+        nx += (a[1] - b[1]) * (a[2] + b[2]);
+        ny += (a[2] - b[2]) * (a[0] + b[0]);
+        nz += (a[0] - b[0]) * (a[1] + b[1]);
+      }}
+      const len = Math.hypot(nx, ny, nz);
+      if (len < 1e-12) return [0, 0, 1];
+      return [nx / len, ny / len, nz / len];
+    }}
+
+    function parseStepText(text, fileName) {{
+      let cleaned = stripStepComments(text);
+      const mData = /\\bDATA\\s*;/i.exec(cleaned);
+      if (mData) {{
+        cleaned = cleaned.slice(mData.index + mData[0].length);
+        const mEnd = /\\bENDSEC\\s*;/i.exec(cleaned);
+        if (mEnd) cleaned = cleaned.slice(0, mEnd.index);
+      }}
+      const entities = new Map();
+      for (const rec of splitStepRecords(cleaned)) {{
+        const m = /^#(\\d+)\\s*=\\s*([\\s\\S]+)$/.exec(rec);
+        if (!m) continue;
+        const id = parseInt(m[1], 10);
+        const body = m[2].trim();
+        if (body.startsWith("(") && body.endsWith(")")) {{
+          entities.set(id, ["COMPOUND", body.slice(1, -1).trim()]);
+          continue;
+        }}
+        const mt = /^([A-Z0-9_]+)\\s*\\(([\\s\\S]*)\\)$/i.exec(body);
+        if (mt) entities.set(id, [mt[1].toUpperCase(), mt[2].trim()]);
+      }}
+      if (entities.size === 0) throw new Error("Plik STEP nie zawiera encji geometrycznych.");
+
+      const unitScale = detectUnitScale(text);
+      let courseName = fileName.replace(/\\.(stp|step)$/i, "");
+      const cartesianPts = new Map();
+      const vertexPts = new Map();
+      const edgeCurves = new Map();
+      const orientedEdges = new Map();
+      const edgeLoops = new Map();
+      const faceBounds = new Map();
+      const advancedFaces = new Map();
+      const closedShells = new Map();
+      const solidBreps = [];
+
+      for (const [eid, [etype, argsStr]] of entities.entries()) {{
+        if (etype === "PRODUCT") {{
+          const args = splitTopLevelArgs(argsStr);
+          for (const cand of args.slice(0, 2)) {{
+            if (cand.startsWith("'") && cand.endsWith("'")) {{
+              const val = cand.slice(1, -1).replace(/''/g, "'").trim();
+              if (val) {{ courseName = val; break; }}
+            }}
+          }}
+        }} else if (etype === "CARTESIAN_POINT") {{
+          const args = splitTopLevelArgs(argsStr);
+          if (args.length >= 2) {{
+            const nums = args[1].match(/[-+]?\\d*\\.?\\d+(?:[eE][-+]?\\d+)?/g);
+            if (nums && nums.length >= 3) {{
+              cartesianPts.set(eid, [parseFloat(nums[0]), parseFloat(nums[1]), parseFloat(nums[2])]);
+            }}
+          }}
+        }} else if (etype === "VERTEX_POINT") {{
+          const cp = parseSingleId(argsStr);
+          if (cp !== null) vertexPts.set(eid, cp);
+        }} else if (etype === "EDGE_CURVE") {{
+          const args = splitTopLevelArgs(argsStr);
+          if (args.length >= 3) {{
+            const v1 = parseSingleId(args[1]), v2 = parseSingleId(args[2]);
+            if (v1 !== null && v2 !== null) edgeCurves.set(eid, [v1, v2]);
+          }}
+        }} else if (etype === "ORIENTED_EDGE") {{
+          const args = splitTopLevelArgs(argsStr);
+          if (args.length >= 5) {{
+            const ec = parseSingleId(args[3]);
+            const orient = args[4].trim().toUpperCase() !== ".F.";
+            if (ec !== null) orientedEdges.set(eid, [ec, orient]);
+          }}
+        }} else if (etype === "EDGE_LOOP") {{
+          edgeLoops.set(eid, parseIdList(argsStr));
+        }} else if (etype === "FACE_OUTER_BOUND" || etype === "FACE_BOUND") {{
+          const args = splitTopLevelArgs(argsStr);
+          if (args.length >= 2) {{
+            const lid = parseSingleId(args[1]);
+            if (lid !== null) faceBounds.set(eid, lid);
+          }}
+        }} else if (etype === "ADVANCED_FACE") {{
+          const args = splitTopLevelArgs(argsStr);
+          if (args.length >= 2) {{
+            const bids = parseIdList(args[1]);
+            if (bids.length) advancedFaces.set(eid, bids);
+          }}
+        }} else if (etype === "CLOSED_SHELL") {{
+          closedShells.set(eid, parseIdList(argsStr));
+        }} else if (etype === "MANIFOLD_SOLID_BREP") {{
+          const sh = parseSingleId(argsStr);
+          if (sh !== null) solidBreps.push(sh);
+        }}
+      }}
+
+      let targetFaceIds = [];
+      if (solidBreps.length) {{
+        for (const sh of solidBreps) {{
+          const fids = closedShells.get(sh);
+          if (fids) targetFaceIds.push(...fids);
+        }}
+      }} else {{
+        targetFaceIds = Array.from(advancedFaces.keys());
+      }}
+
+      const round4 = v => Math.round(v * 10000) / 10000;
+      const rawPolys = [];
+      for (const fid of targetFaceIds) {{
+        const bids = advancedFaces.get(fid);
+        if (!bids || !bids.length) continue;
+        let chosen = bids[0];
+        for (const bid of bids) {{
+          const ent = entities.get(bid);
+          if (ent && ent[0] === "FACE_OUTER_BOUND") {{ chosen = bid; break; }}
+        }}
+        const lid = faceBounds.get(chosen);
+        if (lid === undefined) continue;
+        const oeIds = edgeLoops.get(lid) || [];
+        const poly = [];
+        for (const oeId of oeIds) {{
+          const oe = orientedEdges.get(oeId);
+          if (!oe) continue;
+          const ec = edgeCurves.get(oe[0]);
+          if (!ec) continue;
+          const vStart = oe[1] ? ec[0] : ec[1];
+          const cpId = vertexPts.get(vStart);
+          if (cpId === undefined) continue;
+          const pt = cartesianPts.get(cpId);
+          if (!pt) continue;
+          const tPt = [round4(pt[0] * unitScale), round4(pt[1] * unitScale), round4(pt[2] * unitScale)];
+          const last = poly[poly.length - 1];
+          if (!last || last[0] !== tPt[0] || last[1] !== tPt[1] || last[2] !== tPt[2]) {{
+            poly.push(tPt);
+          }}
+        }}
+        if (poly.length >= 2) {{
+          const f0 = poly[0], fl = poly[poly.length - 1];
+          if (f0[0] === fl[0] && f0[1] === fl[1] && f0[2] === fl[2]) poly.pop();
+        }}
+        if (poly.length >= 3) rawPolys.push(poly);
+      }}
+      if (!rawPolys.length) throw new Error("Nie znaleziono ścian wielokątnych w pliku STEP.");
+
+      const keyForPoly = poly => poly.map(p => `${{p[0]}},${{p[1]}},${{p[2]}}`).sort().join("|");
+      const counts = new Map();
+      const polyKeys = rawPolys.map(keyForPoly);
+      for (const k of polyKeys) counts.set(k, (counts.get(k) || 0) + 1);
+      let polys = rawPolys.filter((_, idx) => counts.get(polyKeys[idx]) !== 2);
+      if (!polys.length) polys = rawPolys;
+
+      const vertMap = new Map();
+      const vertices = [];
+      const faces = [];
+      const normals = [];
+      for (const poly of polys) {{
+        const fIdx = [];
+        for (const pt of poly) {{
+          const vk = `${{pt[0]}},${{pt[1]}},${{pt[2]}}`;
+          let idx = vertMap.get(vk);
+          if (idx === undefined) {{
+            idx = vertices.length;
+            vertMap.set(vk, idx);
+            vertices.push(pt);
+          }}
+          fIdx.push(idx);
+        }}
+        faces.push(fIdx);
+        normals.push(computeNewellNormal(poly));
+      }}
+
+      let bmin = [Infinity, Infinity, Infinity], bmax = [-Infinity, -Infinity, -Infinity];
+      for (const v of vertices) {{
+        for (let k = 0; k < 3; k++) {{
+          if (v[k] < bmin[k]) bmin[k] = v[k];
+          if (v[k] > bmax[k]) bmax[k] = v[k];
+        }}
+      }}
+      return {{
+        name: courseName,
+        source: fileName,
+        unitScale,
+        offset: [0, 0, 0],
+        yawDeg: 0,
+        solidCount: solidBreps.length || 1,
+        faceCount: faces.length,
+        bounds: {{ min: bmin, max: bmax }},
+        vertices,
+        faces,
+        normals,
+      }};
+    }}
+
+    function getTransformedObstacles() {{
+      if (!activeObstacles || !activeObstacles.vertices || !activeObstacles.faces) return null;
+      const key = `${{activeObstacles.source}}|${{activeObstacles.faceCount}}|${{obsDx}}|${{obsDy}}|${{obsDz}}|${{obsYawDeg}}`;
+      if (obsCacheKey === key && obsTransformed) return obsTransformed;
+      const rad = obsYawDeg * Math.PI / 180;
+      const cyaw = Math.cos(rad), syaw = Math.sin(rad);
+      const verts = activeObstacles.vertices.map(([x, y, z]) => [
+        x * cyaw - y * syaw + obsDx,
+        x * syaw + y * cyaw + obsDy,
+        z + obsDz,
+      ]);
+      const norms = (activeObstacles.normals || []).map(([nx, ny, nz]) => [
+        nx * cyaw - ny * syaw,
+        nx * syaw + ny * cyaw,
+        nz,
+      ]);
+      obsCacheKey = key;
+      obsTransformed = {{ verts, norms, faces: activeObstacles.faces }};
+      return obsTransformed;
+    }}
+
+    function recomputeBounds() {{
+      minX = Infinity; maxX = -Infinity; minY = Infinity; maxY = -Infinity; minZ = zFloor; maxZ = -Infinity;
+      for (const p of pts) {{
+        if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+        if (p.z < minZ) minZ = p.z; if (p.z > maxZ) maxZ = p.z;
+      }}
+      activeZFloor = zFloor;
+      if (toggleObstacles.checked && activeObstacles && toggleObstacleBounds.checked) {{
+        const tr = getTransformedObstacles();
+        if (tr) {{
+          for (const [x, y, z] of tr.verts) {{
+            if (x < minX) minX = x; if (x > maxX) maxX = x;
+            if (y < minY) minY = y; if (y > maxY) maxY = y;
+            if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+            if (z < activeZFloor) activeZFloor = z;
+          }}
+        }}
+      }}
+      cx = (minX + maxX) / 2;
+      cy = (minY + maxY) / 2;
+      cz = (minZ + maxZ) / 2;
+      maxSpan = Math.max(0.3, maxX - minX, maxY - minY, maxZ - minZ);
+    }}
+
+    function syncObstaclePanel() {{
+      const hasObs = Boolean(activeObstacles && activeObstacles.faces && activeObstacles.faces.length);
+      toggleObstacles.disabled = !hasObs;
+      obstacleControls.style.display = hasObs ? "flex" : "none";
+      if (hasObs) {{
+        const cliInfo = (activeObstacles.offset && (activeObstacles.offset[0] || activeObstacles.offset[1] || activeObstacles.offset[2] || activeObstacles.yawDeg))
+          ? `<br/>CLI: [${{activeObstacles.offset.join(", ")}}] m, ${{activeObstacles.yawDeg}}°`
+          : "";
+        obstacleMeta.innerHTML =
+          `<strong>${{activeObstacles.name}}</strong><br/>` +
+          `${{activeObstacles.source}} · ${{activeObstacles.solidCount}} brył · ${{activeObstacles.faceCount}} ścian` +
+          cliInfo;
+      }} else {{
+        obstacleMeta.textContent = "Brak wczytanego toru przeszkód";
+      }}
+    }}
+
+    toggleObstacles.checked = Boolean(activeObstacles);
+    syncObstaclePanel();
+    renderStatsBar();
+    recomputeBounds();
+
+    btnLoadStep.addEventListener("click", () => stepFileInput.click());
+    stepFileInput.addEventListener("change", e => {{
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {{
+        try {{
+          activeObstacles = parseStepText(String(reader.result || ""), file.name);
+          obsDx = 0; obsDy = 0; obsDz = 0; obsYawDeg = 0;
+          obsDxInput.value = "0"; obsDyInput.value = "0"; obsDzInput.value = "0"; obsYawInput.value = "0";
+          obsCacheKey = null;
+          toggleObstacles.checked = true;
+          syncObstaclePanel();
+          renderStatsBar();
+          recomputeBounds();
+          draw();
+        }} catch (err) {{
+          alert("Błąd wczytywania pliku STEP: " + err.message);
+        }} finally {{
+          stepFileInput.value = "";
+        }}
+      }};
+      reader.readAsText(file);
+    }});
+
+    toggleObstacles.addEventListener("change", () => {{ recomputeBounds(); draw(); }});
+    toggleObstacleBounds.addEventListener("change", () => {{ recomputeBounds(); draw(); }});
+    obstacleAlpha.addEventListener("input", () => {{
+      obstacleAlphaVal.textContent = `${{Math.round(parseFloat(obstacleAlpha.value) * 100)}}%`;
+      draw();
+    }});
+    function onObsTransformChange() {{
+      obsDx = parseFloat(obsDxInput.value) || 0;
+      obsDy = parseFloat(obsDyInput.value) || 0;
+      obsDz = parseFloat(obsDzInput.value) || 0;
+      obsYawDeg = parseFloat(obsYawInput.value) || 0;
+      obsCacheKey = null;
+      recomputeBounds();
+      draw();
+    }}
+    obsDxInput.addEventListener("input", onObsTransformChange);
+    obsDyInput.addEventListener("input", onObsTransformChange);
+    obsDzInput.addEventListener("input", onObsTransformChange);
+    obsYawInput.addEventListener("input", onObsTransformChange);
+    btnResetObs.addEventListener("click", () => {{
+      obsDx = 0; obsDy = 0; obsDz = 0; obsYawDeg = 0;
+      obsDxInput.value = "0"; obsDyInput.value = "0"; obsDzInput.value = "0"; obsYawInput.value = "0";
+      obsCacheKey = null;
+      recomputeBounds();
+      draw();
+    }});
 
     let batteryMetric = batMeta.hasPct ? "pct" : "vbat";
     if (!hasBatteryData) {{
@@ -831,7 +1410,7 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
 
       const bx0 = cx - maxSpan * 0.55, bx1 = cx + maxSpan * 0.55;
       const by0 = cy - maxSpan * 0.55, by1 = cy + maxSpan * 0.55;
-      const bz0 = zFloor, bz1 = Math.max(maxZ + 0.05, zFloor + maxSpan * 0.8);
+      const bz0 = activeZFloor, bz1 = Math.max(maxZ + 0.05, activeZFloor + maxSpan * 0.8);
 
       if (toggleGrid.checked) {{
         const gridN = 6;
@@ -874,7 +1453,7 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
         for (let i = 0; i <= activeIdx; i++) {{
           const p = pts[i];
           if (hiddenCmds.has(p.cmd)) {{ started = false; continue; }}
-          const sp = project(p.x, p.y, zFloor);
+          const sp = project(p.x, p.y, activeZFloor);
           if (!started) {{ ctx.moveTo(sp.sx, sp.sy); started = true; }}
           else ctx.lineTo(sp.sx, sp.sy);
         }}
@@ -885,50 +1464,122 @@ def export_trajectory_3d_html(df: pd.DataFrame, out_path: Path, title: str = Non
       const useBatteryLayer = toggleBatteryLayer.checked && hasBatteryData;
       const batRange = useBatteryLayer ? getBatteryRange() : null;
 
-      // Trajektoria 3D segmentami wg komend lub wg poziomu/napięcia baterii
+      // Projekcja punktów trajektorii
       screenPts = new Array(pts.length);
       for (let i = 0; i <= activeIdx; i++) {{
         screenPts[i] = project(pts[i].x, pts[i].y, pts[i].z);
       }}
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
+
+      // Kolejka prymitywów do sortowania po głębokości (algorytm malarza)
+      const drawQueue = [];
+
+      if (toggleObstacles.checked && activeObstacles) {{
+        const tr = getTransformedObstacles();
+        if (tr) {{
+          const projObs = tr.verts.map(v => project(v[0], v[1], v[2]));
+          const alpha = Math.max(0.05, Math.min(0.95, parseFloat(obstacleAlpha.value) || 0.42));
+          const strokeStyle = `rgba(120, 53, 15, ${{Math.min(0.9, alpha + 0.28).toFixed(2)}})`;
+          const cyaw = Math.cos(yaw), syaw = Math.sin(yaw);
+          const cp = Math.cos(pitch), sp = Math.sin(pitch);
+
+          for (let fi = 0; fi < tr.faces.length; fi++) {{
+            const face = tr.faces[fi];
+            if (face.length < 3) continue;
+            let depthSum = 0;
+            for (let k = 0; k < face.length; k++) depthSum += projObs[face[k]].depth;
+            const nrm = tr.norms[fi] || [0, 0, 1];
+            const nx1 = nrm[0] * cyaw - nrm[1] * syaw;
+            const ny1 = nrm[0] * syaw + nrm[1] * cyaw;
+            const ny2 = ny1 * cp + nrm[2] * sp;
+            const nz2 = -ny1 * sp + nrm[2] * cp;
+            const dot = Math.abs(nx1 * 0.32 + ny2 * 0.72 + nz2 * 0.61);
+            const shade = 0.48 + 0.52 * Math.min(1, dot);
+            const r = Math.round(245 * shade);
+            const g = Math.round(158 * shade);
+            const b = Math.round(11 * shade);
+            drawQueue.push({{
+              type: "face",
+              depth: depthSum / face.length,
+              face,
+              projObs,
+              fillStyle: `rgba(${{r}},${{g}},${{b}},${{alpha.toFixed(2)}})`,
+              strokeStyle,
+            }});
+          }}
+        }}
+      }}
+
       for (let i = 0; i < activeIdx; i++) {{
         const a = pts[i], b = pts[i + 1];
         if (hiddenCmds.has(a.cmd) && hiddenCmds.has(b.cmd)) continue;
         const pa = screenPts[i], pb = screenPts[i + 1];
+        let segColor;
         if (useBatteryLayer) {{
           const val = getBatteryValue(a) !== null ? getBatteryValue(a) : getBatteryValue(b);
-          ctx.strokeStyle = batteryColor(val, batRange);
+          segColor = batteryColor(val, batRange);
         }} else {{
-          ctx.strokeStyle = colors[a.cmd] || "#ffffff";
+          segColor = colors[a.cmd] || "#ffffff";
         }}
-        ctx.lineWidth = 3.2;
-        ctx.beginPath();
-        ctx.moveTo(pa.sx, pa.sy);
-        ctx.lineTo(pb.sx, pb.sy);
-        ctx.stroke();
+        drawQueue.push({{
+          type: "seg",
+          depth: (pa.depth + pb.depth) * 0.5,
+          pa,
+          pb,
+          color: segColor,
+        }});
       }}
 
-      // Marker startu i końca / aktualnej pozycji
       const pStart = screenPts[0];
       if (pStart) {{
-        ctx.fillStyle = "#22c55e";
-        ctx.strokeStyle = "#000";
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(pStart.sx, pStart.sy, 6.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
+        drawQueue.push({{ type: "marker", depth: pStart.depth + 0.002, sp: pStart, r: 6.5, color: "#22c55e" }});
       }}
       const pCur = screenPts[activeIdx];
       if (pCur) {{
-        ctx.fillStyle = activeIdx === pts.length - 1 ? "#ef4444" : "#facc15";
-        ctx.strokeStyle = "#000";
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(pCur.sx, pCur.sy, 7, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
+        drawQueue.push({{
+          type: "marker",
+          depth: pCur.depth + 0.002,
+          sp: pCur,
+          r: 7,
+          color: activeIdx === pts.length - 1 ? "#ef4444" : "#facc15",
+        }});
+      }}
+
+      drawQueue.sort((a, b) => a.depth - b.depth);
+
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      for (const item of drawQueue) {{
+        if (item.type === "face") {{
+          const {{ face, projObs }} = item;
+          ctx.beginPath();
+          const p0 = projObs[face[0]];
+          ctx.moveTo(p0.sx, p0.sy);
+          for (let k = 1; k < face.length; k++) {{
+            const pk = projObs[face[k]];
+            ctx.lineTo(pk.sx, pk.sy);
+          }}
+          ctx.closePath();
+          ctx.fillStyle = item.fillStyle;
+          ctx.fill();
+          ctx.strokeStyle = item.strokeStyle;
+          ctx.lineWidth = Math.max(0.8, 0.9 * dpr);
+          ctx.stroke();
+        }} else if (item.type === "seg") {{
+          ctx.strokeStyle = item.color;
+          ctx.lineWidth = 3.2;
+          ctx.beginPath();
+          ctx.moveTo(item.pa.sx, item.pa.sy);
+          ctx.lineTo(item.pb.sx, item.pb.sy);
+          ctx.stroke();
+        }} else if (item.type === "marker") {{
+          ctx.fillStyle = item.color;
+          ctx.strokeStyle = "#000";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(item.sp.sx, item.sp.sy, item.r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }}
       }}
 
       if (hoverIdx >= 0 && hoverIdx <= activeIdx && screenPts[hoverIdx]) {{
@@ -1217,11 +1868,30 @@ def process_csv(
     save_html: bool = True,
     show: bool = False,
     open_html: bool = False,
+    step_path: Path = None,
+    step_offset: tuple = (0.0, 0.0, 0.0),
+    step_yaw: float = 0.0,
+    step_scale: float = None,
+    obstacles: dict = None,
 ) -> dict:
     """Przetwarza pojedynczy plik CSV i generuje wykresy PNG oraz interaktywny 3D HTML."""
     csv_path = Path(csv_path).resolve()
     if not csv_path.exists():
         raise FileNotFoundError(f"Plik nie istnieje: {csv_path}")
+
+    if obstacles is None and step_path is not None:
+        obstacles = load_step_obstacles(
+            Path(step_path),
+            scale=step_scale,
+            offset=tuple(step_offset),
+            yaw_deg=step_yaw,
+        )
+        bmin, bmax = obstacles["bounds"]["min"], obstacles["bounds"]["max"]
+        print(
+            f"🧱 Wczytano przeszkody STEP: {obstacles['name']} "
+            f"({obstacles['solidCount']} brył, {obstacles['faceCount']} ścian, "
+            f"X=[{bmin[0]:.2f}, {bmax[0]:.2f}] Y=[{bmin[1]:.2f}, {bmax[1]:.2f}] Z=[{bmin[2]:.2f}, {bmax[2]:.2f}] m)"
+        )
 
     print(f"📂 Wczytywanie danych z: {csv_path}...")
     df = pd.read_csv(csv_path)
@@ -1240,13 +1910,13 @@ def process_csv(
     phtml = base_dir / f"{stem}_traj3d.html" if save_html else None
 
     figs = [
-        plot_trajectory_3d(df, out_path=p3d, show=False, close_fig=not show),
+        plot_trajectory_3d(df, out_path=p3d, show=False, close_fig=not show, obstacles=obstacles),
         plot_time_series(df, out_path=pts, show=False, close_fig=not show),
         plot_gestures_and_confidence(df, out_path=pgest, show=False, close_fig=not show),
     ]
 
     if phtml:
-        export_trajectory_3d_html(df, phtml)
+        export_trajectory_3d_html(df, phtml, obstacles=obstacles)
         if open_html:
             webbrowser.open(phtml.as_uri())
 
@@ -1267,6 +1937,10 @@ def main():
     parser.add_argument("--no-html", action="store_false", dest="html", default=True, help="Nie generuj interaktywnego wykresu 3D HTML")
     parser.add_argument("--show", action="store_true", help="Wyświetl interaktywne okna Matplotlib")
     parser.add_argument("--open", action="store_true", help="Otwórz wygenerowany wykres 3D HTML w przeglądarce")
+    parser.add_argument("--step", default=None, help="Ścieżka do pliku STEP (.stp/.step) z przeszkodami 3D")
+    parser.add_argument("--step-offset", nargs=3, type=float, default=[0.0, 0.0, 0.0], metavar=("X", "Y", "Z"), help="Przesunięcie przeszkód STEP w metrach względem układu OptiTrack")
+    parser.add_argument("--step-yaw", type=float, default=0.0, help="Obrót przeszkód STEP wokół osi Z [stopnie]")
+    parser.add_argument("--step-scale", type=float, default=None, help="Ręczna skala jednostek pliku STEP do metrów (domyślnie autodetekcja)")
     args = parser.parse_args()
 
     try:
@@ -1282,6 +1956,21 @@ def main():
             targets = [find_latest_csv()]
             print(f"🔎 Automatycznie wybrano najnowszą sesję: {targets[0].name}")
 
+        preloaded_obstacles = None
+        if args.step:
+            preloaded_obstacles = load_step_obstacles(
+                Path(args.step),
+                scale=args.step_scale,
+                offset=tuple(args.step_offset),
+                yaw_deg=args.step_yaw,
+            )
+            bmin, bmax = preloaded_obstacles["bounds"]["min"], preloaded_obstacles["bounds"]["max"]
+            print(
+                f"🧱 Wczytano przeszkody STEP: {preloaded_obstacles['name']} "
+                f"({preloaded_obstacles['solidCount']} brył, {preloaded_obstacles['faceCount']} ścian, "
+                f"X=[{bmin[0]:.2f}, {bmax[0]:.2f}] Y=[{bmin[1]:.2f}, {bmax[1]:.2f}] Z=[{bmin[2]:.2f}, {bmax[2]:.2f}] m)"
+            )
+
         for csv_target in targets:
             process_csv(
                 csv_target,
@@ -1289,6 +1978,7 @@ def main():
                 save_html=args.html,
                 show=args.show,
                 open_html=args.open and csv_target == targets[-1],
+                obstacles=preloaded_obstacles,
             )
     except Exception as e:
         print(f"❌ {e}")

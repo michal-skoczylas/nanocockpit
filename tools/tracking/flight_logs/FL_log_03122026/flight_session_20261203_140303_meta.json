@@ -1,0 +1,27 @@
+{
+  "session_id": "20261203_140303",
+  "created_at": "2026-12-03T14:06:51.500742",
+  "duration_seconds": 228.346,
+  "sample_count": 82162,
+  "avg_optitrack_hz": 359.8,
+  "rigid_body_name": "CF",
+  "up_axis": "z",
+  "ot_port": 12111,
+  "telemetry_port": 12112,
+  "csv_path": "/home/jan/Documents/Crazyflie-thesis/nanocockpit/tools/tracking/flight_logs/flight_session_20261203_140303.csv",
+  "command_history": [
+    {
+      "time_rel": 0.0,
+      "command": "none",
+      "flight_state": "DISCONNECTED",
+      "gesture": "none"
+    },
+    {
+      "time_rel": 151.396,
+      "command": "idle",
+      "flight_state": "GROUND",
+      "gesture": "none"
+    }
+  ],
+  "gesture_occurrences": {}
+}

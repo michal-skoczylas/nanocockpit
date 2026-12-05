@@ -1,0 +1,178 @@
+{
+  "session_id": "20261203_141736",
+  "created_at": "2026-12-03T14:19:00.872375",
+  "duration_seconds": 84.282,
+  "sample_count": 29308,
+  "avg_optitrack_hz": 347.7,
+  "rigid_body_name": "CF",
+  "up_axis": "z",
+  "ot_port": 12111,
+  "telemetry_port": 12112,
+  "csv_path": "/home/jan/Documents/Crazyflie-thesis/nanocockpit/tools/tracking/flight_logs/flight_session_20261203_141736.csv",
+  "command_history": [
+    {
+      "time_rel": 0.002,
+      "command": "none",
+      "flight_state": "DISCONNECTED",
+      "gesture": "none"
+    },
+    {
+      "time_rel": 5.146,
+      "command": "idle",
+      "flight_state": "GROUND",
+      "gesture": "none"
+    },
+    {
+      "time_rel": 8.946,
+      "command": "takeoff",
+      "flight_state": "TAKING_OFF",
+      "gesture": "openhand"
+    },
+    {
+      "time_rel": 13.554,
+      "command": "hover",
+      "flight_state": "FLYING",
+      "gesture": "openhand"
+    },
+    {
+      "time_rel": 14.596,
+      "command": "forward",
+      "flight_state": "FLYING",
+      "gesture": "closehand"
+    },
+    {
+      "time_rel": 14.999,
+      "command": "hover",
+      "flight_state": "FLYING",
+      "gesture": "closehand"
+    },
+    {
+      "time_rel": 16.755,
+      "command": "back",
+      "flight_state": "FLYING",
+      "gesture": "shaka"
+    },
+    {
+      "time_rel": 17.579,
+      "command": "hover",
+      "flight_state": "FLYING",
+      "gesture": "closehand"
+    },
+    {
+      "time_rel": 21.321,
+      "command": "up",
+      "flight_state": "FLYING",
+      "gesture": "v"
+    },
+    {
+      "time_rel": 24.422,
+      "command": "hover",
+      "flight_state": "FLYING",
+      "gesture": "closehand"
+    },
+    {
+      "time_rel": 26.546,
+      "command": "left",
+      "flight_state": "FLYING",
+      "gesture": "left"
+    },
+    {
+      "time_rel": 29.408,
+      "command": "right",
+      "flight_state": "FLYING",
+      "gesture": "right"
+    },
+    {
+      "time_rel": 30.371,
+      "command": "left",
+      "flight_state": "FLYING",
+      "gesture": "left"
+    },
+    {
+      "time_rel": 31.699,
+      "command": "right",
+      "flight_state": "FLYING",
+      "gesture": "right"
+    },
+    {
+      "time_rel": 32.547,
+      "command": "left",
+      "flight_state": "FLYING",
+      "gesture": "left"
+    },
+    {
+      "time_rel": 33.025,
+      "command": "right",
+      "flight_state": "FLYING",
+      "gesture": "right"
+    },
+    {
+      "time_rel": 33.562,
+      "command": "left",
+      "flight_state": "FLYING",
+      "gesture": "left"
+    },
+    {
+      "time_rel": 34.073,
+      "command": "right",
+      "flight_state": "FLYING",
+      "gesture": "right"
+    },
+    {
+      "time_rel": 34.639,
+      "command": "left",
+      "flight_state": "FLYING",
+      "gesture": "left"
+    },
+    {
+      "time_rel": 35.118,
+      "command": "right",
+      "flight_state": "FLYING",
+      "gesture": "right"
+    },
+    {
+      "time_rel": 35.399,
+      "command": "hover",
+      "flight_state": "FLYING",
+      "gesture": "closehand"
+    },
+    {
+      "time_rel": 38.237,
+      "command": "up",
+      "flight_state": "FLYING",
+      "gesture": "v"
+    },
+    {
+      "time_rel": 39.31,
+      "command": "hover",
+      "flight_state": "FLYING",
+      "gesture": "closehand"
+    },
+    {
+      "time_rel": 43.277,
+      "command": "land",
+      "flight_state": "LANDING",
+      "gesture": "ok"
+    }
+  ],
+  "gesture_occurrences": {
+    "dislike": 103,
+    "ok": 14920,
+    "v": 1583,
+    "openhand": 2045,
+    "closehand": 3340,
+    "shaka": 435,
+    "left": 1952,
+    "right": 762
+  },
+  "battery": {
+    "vbat_start": 4.006,
+    "vbat_end": 3.563,
+    "vbat_min": 3.552,
+    "vbat_max": 4.006,
+    "pct_start": 80.0,
+    "pct_end": 10.0,
+    "pct_min": 10.0,
+    "pct_max": 80.0
+  }
+}
