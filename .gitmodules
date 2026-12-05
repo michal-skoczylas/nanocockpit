@@ -1,0 +1,3 @@
+[submodule "tools/course_designer"]
+	path = tools/course_designer
+	url = https://github.com/michal-skoczylas/course_designer.git
