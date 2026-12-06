@@ -104,10 +104,12 @@ class DroneGestureDetector:
         device_str: str = "auto",
         smooth_frames: int = 5,
         load_both: bool = True,
+        crop_padding: int = 5,
     ):
         self.mode = mode.lower()  # "binary" lub "all"
         self.conf_thresh = conf_thresh
         self.smooth_frames = smooth_frames
+        self.crop_padding = max(0, int(crop_padding))
         self._classifier_bin_path = classifier_bin_path
         self._classifier_all_path = classifier_all_path
 
@@ -249,16 +251,11 @@ class DroneGestureDetector:
             box_conf = best_box.conf[0].item()
             xyxy = best_box.xyxy[0].cpu().numpy().astype(int)
 
-            # Dodaj 10% marginesu wokół dłoni (padding)
-            bw = xyxy[2] - xyxy[0]
-            bh = xyxy[3] - xyxy[1]
-            pad_x = int(bw * 0.10)
-            pad_y = int(bh * 0.10)
-
-            x1 = max(0, xyxy[0] - pad_x)
-            y1 = max(0, xyxy[1] - pad_y)
-            x2 = min(w, xyxy[2] + pad_x)
-            y2 = min(h, xyxy[3] + pad_y)
+            # Dodaj stały margines 5 px wokół dłoni (zgodny z prepare_yolo_dataset.py)
+            x1 = max(0, xyxy[0] - self.crop_padding)
+            y1 = max(0, xyxy[1] - self.crop_padding)
+            x2 = min(w, xyxy[2] + self.crop_padding)
+            y2 = min(h, xyxy[3] + self.crop_padding)
             box_coords = (int(x1), int(y1), int(x2), int(y2))
 
             # Wycięcie dłoni
