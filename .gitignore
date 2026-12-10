@@ -186,6 +186,7 @@ log.txt
 *.out
 *.gch
 *.yaml
+!src/client/aideck_cpx_streamer/aideck_cpx_streamer/flight_config.yaml
 *.avi
 *.ods
 *.zip

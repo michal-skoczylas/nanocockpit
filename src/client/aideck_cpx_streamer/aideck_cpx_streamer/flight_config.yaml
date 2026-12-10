@@ -1,0 +1,62 @@
+# ==============================================================================
+# Konfiguracja kontrolera lotu Crazyflie sterowanego gestami (DroneTrack / AI-Deck)
+# Możesz edytować ten plik bezpośrednio albo uruchomić skrypt z własnym profilem:
+#   python3 gesture_flight_controller.py --config moj_profil.yaml
+# Flagi wiersza poleceń (CLI) mają pierwszeństwo i nadpisują wartości z tego pliku.
+# ==============================================================================
+
+models:
+  yolo_weights: "models/yolo_hand_detector_2026-11-04.pt"
+  resnet_weights: "models/resnet_best_2026-11-04.torchscript.pt"
+  resnet_binary_weights: null        # Opcjonalnie dla --mode binary (null = użyj resnet_weights)
+  mode: "all"                        # "all" (8 gestów) lub "binary" (closehand/openhand)
+  device: "auto"                     # "auto" | "mps" | "cuda" | "cpu"
+  crop_padding_px: 5                 # Margines [px] wokół bboxa dłoni (zgodny z treningiem)
+
+drone:
+  uri: "radio://0/99/2M/E7E7E7E7E7"  # URI radia Crazyflie (można nadpisać zmienną CRAZYFLIE_URI lub --uri)
+  control_mode: "continuous"         # "continuous" (płynny lot) lub "step" (dyskretne kroki)
+  default_height_m: 0.50             # Wysokość startowa [m]
+  velocity_ms: 0.15                  # Prędkość lotu [m/s]
+  step_dist_m: 0.20                  # Dystans kroku w trybie 'step' [m]
+  hold_timeout_s: 0.90               # Czas podtrzymania ruchu w 'continuous' bez nowej klatki [s]
+  post_takeoff_lock_s: 0.80          # Blokada zwykłych gestów tuż po starcie [s]
+
+# Przypisanie gestów do akcji (dostepne: openhand, closehand, shaka, left, right, v, dislike, ok)
+# Ustaw null, aby wyłączyć wyzwalanie danej akcji gestem.
+gestures:
+  takeoff: "openhand"                # Start z ziemi (zawsze wyzwalany tylko na ziemi)
+  land: "ok"                         # GEST AWARYJNY / natychmiastowe lądowanie (najwyższy priorytet)
+  stop: "closehand"                  # Zatrzymanie / zawis (HOVER)
+  forward: "openhand"                # Lot w przód
+  back: "shaka"                      # Lot w tył
+  left: "left"                       # Lot w lewo
+  right: "right"                     # Lot w prawo
+  up: "v"                            # Wznoszenie w górę
+  down: "dislike"                    # Opadanie w dół
+
+# Parametry detekcji dla zwykłych gestów ruchu / stop / start
+detection:
+  yolo_conf: 0.35                    # Próg detekcji dłoni YOLO
+  resnet_conf: 0.40                  # Minimalna pewność klasyfikacji gestu ResNet
+  window_size: 5                     # N: długość okna przesuwnego [klatki]
+  min_frames: 3                      # M: minimalna liczba zgodnych klatek w oknie N
+  cooldown_s: 0.50                   # Minimalny odstęp między kolejnymi aktywacjami [s]
+
+# Osobne ustawienia bezpieczeństwa dla gestu awaryjnego ('land') oraz watchdoga
+emergency:
+  conf: 0.40                         # Osobny próg pewności ResNet dla gestu lądowania awaryjnego
+  min_frames: 3                      # Osobne M klatek w oknie N (np. 2 dla szybszej reakcji)
+  bypass_cooldown: true              # Omija cooldown zarówno w trybie continuous, jak i step
+  bypass_post_takeoff_lock: true     # Pozwala wylądować awaryjnie również tuż po starcie
+  bypass_pause: false                # Czy gest awaryjny ma działać także w trybie pauzy (p)
+  watchdog_timeout_s: 2.0            # Failsafe: ląduj przy braku klatek wideo przez > [s]
+
+video:
+  aideck_host: "aideck.local"
+  aideck_port: 5000
+
+telemetry:
+  enabled: true
+  host: "127.0.0.1"
+  port: 12112
