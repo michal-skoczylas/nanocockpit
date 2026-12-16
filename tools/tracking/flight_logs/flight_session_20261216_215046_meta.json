@@ -1,0 +1,90 @@
+{
+  "session_id": "20261216_215046",
+  "created_at": "2026-12-16T21:51:03.938264",
+  "duration_seconds": 17.174,
+  "sample_count": 1430,
+  "avg_optitrack_hz": 83.3,
+  "rigid_body_name": "QDrone",
+  "up_axis": "z",
+  "ot_port": 12111,
+  "telemetry_port": 12112,
+  "csv_path": "/Users/michalskoczylas/Documents/studia/thesis/nanocockpit/tools/tracking/flight_logs/flight_session_20261216_215046.csv",
+  "command_history": [
+    {
+      "time_rel": 0.005,
+      "command": "none",
+      "flight_state": "DISCONNECTED",
+      "gesture": "none"
+    },
+    {
+      "time_rel": 0.973,
+      "command": "idle",
+      "flight_state": "GROUND",
+      "gesture": "none"
+    },
+    {
+      "time_rel": 2.471,
+      "command": "takeoff",
+      "flight_state": "TAKING_OFF",
+      "gesture": "openhand"
+    },
+    {
+      "time_rel": 4.512,
+      "command": "hover",
+      "flight_state": "FLYING",
+      "gesture": "closehand"
+    },
+    {
+      "time_rel": 6.542,
+      "command": "forward",
+      "flight_state": "FLYING",
+      "gesture": "openhand"
+    },
+    {
+      "time_rel": 9.059,
+      "command": "hover",
+      "flight_state": "FLYING",
+      "gesture": "none"
+    },
+    {
+      "time_rel": 10.58,
+      "command": "up",
+      "flight_state": "FLYING",
+      "gesture": "v"
+    },
+    {
+      "time_rel": 12.586,
+      "command": "hover",
+      "flight_state": "FLYING",
+      "gesture": "none"
+    },
+    {
+      "time_rel": 14.112,
+      "command": "land",
+      "flight_state": "LANDING",
+      "gesture": "ok"
+    },
+    {
+      "time_rel": 16.147,
+      "command": "idle",
+      "flight_state": "LANDED",
+      "gesture": "none"
+    }
+  ],
+  "gesture_occurrences": {
+    "openhand": 379,
+    "closehand": 169,
+    "v": 168,
+    "ok": 169
+  },
+  "battery": {
+    "vbat_start": 4.12,
+    "vbat_end": 3.74,
+    "vbat_min": 3.74,
+    "vbat_max": 4.12,
+    "pct_start": 95.0,
+    "pct_end": 58.0,
+    "pct_min": 58.0,
+    "pct_max": 95.0
+  }
+}

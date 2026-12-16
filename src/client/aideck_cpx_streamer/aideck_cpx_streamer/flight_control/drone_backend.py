@@ -181,7 +181,7 @@ class CrazyflieBackend(DroneBackend):
         except queue.Empty:
             pass
         self._takeoff_event.set()
-        self.last_action_label = "Wznoszenie na 50 cm..."
+        self.last_action_label = f"Wznoszenie na {int(round(self.config.drone.default_height_m * 100))} cm..."
 
     def send_action(self, action: str, now: Optional[float] = None) -> None:
         self.last_action_label = self.config.bindings.action_label(action)
@@ -450,7 +450,7 @@ class DryRunBackend(DroneBackend):
         ts = time.time() if now is None else now
         self._takeoff_requested = True
         self._takeoff_ready_at = ts + 0.6
-        self.last_action_label = "Wznoszenie na 50 cm..."
+        self.last_action_label = f"Wznoszenie na {int(round(self.config.drone.default_height_m * 100))} cm..."
         self.telemetry.update_flight(flight_state="TAKING_OFF", command="takeoff")
 
     def send_action(self, action: str, now: Optional[float] = None) -> None:

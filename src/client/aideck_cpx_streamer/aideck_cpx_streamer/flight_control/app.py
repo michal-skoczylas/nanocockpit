@@ -26,6 +26,7 @@ class FlightControllerApp:
             host=config.telemetry.host,
             port=config.telemetry.port,
             enabled=config.telemetry.enabled,
+            mirror_ports=config.telemetry.mirror_ports,
         )
         self.backend = create_drone_backend(config, self.telemetry)
         self.decider = SlidingWindowDecider(config)
@@ -81,6 +82,8 @@ class FlightControllerApp:
     def _dispatch_decision(self, decision, now: float) -> None:
         if decision.should_extend_hold and self.backend.active_continuous_action:
             self.backend.extend_continuous_hold(self.backend.active_continuous_action, now)
+        if decision.reason == "continue_hold":
+            return
 
         act = decision.triggered_action
         g = (decision.triggered_gesture or "").upper()
@@ -273,12 +276,12 @@ class FlightControllerApp:
                     break
         finally:
             self.backend.stop()
-            self.telemetry.close()
             csv_logger.close()
             if self.video_source is not None:
                 self.video_source.close()
             cv2.destroyAllWindows()
             self.backend.join(timeout=10.0)
+            self.telemetry.close()
             self._print_summary()
             print("✅ Program zakończony.")
 

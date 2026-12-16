@@ -196,9 +196,36 @@ class LaunchSupervisor:
         return 0
 
 
+def _resolve_cli_path(raw_path: str) -> str:
+    return str(Path(raw_path).expanduser().resolve())
+
+
+def _resolve_controller_extra_paths(extra: list[str]) -> list[str]:
+    path_flags = {"--config", "--video", "--record", "--log-csv", "--yolo-weights", "--resnet-weights"}
+    out: list[str] = []
+    i = 0
+    while i < len(extra):
+        tok = extra[i]
+        if tok in path_flags and (i + 1) < len(extra):
+            out.append(tok)
+            out.append(_resolve_cli_path(extra[i + 1]))
+            i += 2
+            continue
+        matched_eq = next((f for f in path_flags if tok.startswith(f + "=")), None)
+        if matched_eq is not None:
+            val = tok[len(matched_eq) + 1:]
+            out.append(f"{matched_eq}={_resolve_cli_path(val)}")
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
 def build_node_specs(args: argparse.Namespace, python_bin: str) -> tuple[list[NodeSpec], str]:
     specs: list[NodeSpec] = []
     use_demo_bridge = bool(args.sim or args.demo_bridge)
+    mirror_logger_port: Optional[int] = (args.telemetry_port + 1) if (args.with_logger and not args.no_bridge) else None
 
     if not args.no_bridge:
         bridge_cmd = [
@@ -226,11 +253,12 @@ def build_node_specs(args: argparse.Namespace, python_bin: str) -> tuple[list[No
         )
 
     if args.with_logger:
+        logger_tel_port = mirror_logger_port if mirror_logger_port is not None else args.telemetry_port
         logger_cmd = [
             python_bin,
             str(LOGGER_SCRIPT),
             "--ot-port", str(args.ot_port),
-            "--telemetry-port", str(args.telemetry_port),
+            "--telemetry-port", str(logger_tel_port),
             "--up-axis", args.up_axis,
         ]
         if args.body:
@@ -252,14 +280,16 @@ def build_node_specs(args: argparse.Namespace, python_bin: str) -> tuple[list[No
             "--telemetry-host", "127.0.0.1",
             "--telemetry-port", str(args.telemetry_port),
         ]
+        if mirror_logger_port is not None:
+            ctrl_cmd.extend(["--telemetry-mirror-port", str(mirror_logger_port)])
         if args.config:
-            ctrl_cmd.extend(["--config", args.config])
+            ctrl_cmd.extend(["--config", _resolve_cli_path(args.config)])
         if args.dry_run or args.sim:
             ctrl_cmd.append("--dry-run")
         if (args.webcam or args.sim) and not args.video:
             ctrl_cmd.append("--webcam")
         if args.video:
-            ctrl_cmd.extend(["--video", args.video])
+            ctrl_cmd.extend(["--video", _resolve_cli_path(args.video)])
         if args.uri:
             ctrl_cmd.extend(["--uri", args.uri])
         if args.mode:
@@ -280,7 +310,7 @@ def build_node_specs(args: argparse.Namespace, python_bin: str) -> tuple[list[No
         extra = list(args.controller_args or [])
         if extra and extra[0] == "--":
             extra = extra[1:]
-        ctrl_cmd.extend(extra)
+        ctrl_cmd.extend(_resolve_controller_extra_paths(extra))
 
         specs.append(
             NodeSpec(
@@ -292,8 +322,9 @@ def build_node_specs(args: argparse.Namespace, python_bin: str) -> tuple[list[No
             )
         )
 
+    ui_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
     query = "live=1&demo_plan=1" if args.sim else "live=1"
-    ui_url = f"http://{args.host}:{args.port}/?{query}"
+    ui_url = f"http://{ui_host}:{args.port}/?{query}"
     return specs, ui_url
 
 
@@ -380,7 +411,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         for spec in specs:
             if spec.name == "BRIDGE":
                 bridge_node = supervisor.start_node(spec)
-                ready = supervisor.wait_for_http(f"http://{args.host}:{args.port}/", bridge_node, timeout_s=8.0)
+                probe_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
+                ready = supervisor.wait_for_http(f"http://{probe_host}:{args.port}/", bridge_node, timeout_s=8.0)
                 if ready:
                     supervisor.log("LAUNCH", f"Live Bridge gotowy pod adresem: {ui_url}")
                     if not args.no_browser:

@@ -14,15 +14,28 @@ from typing import Optional
 class TelemetryPublisher:
     """Wysyła stan kontrolera i drona przez UDP JSON (odbierane przez logger i live_bridge.py)."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 12112, enabled: bool = True) -> None:
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 12112,
+        enabled: bool = True,
+        mirror_ports: tuple[int, ...] = (),
+    ) -> None:
         self.host = host
         self.port = port
+        self.ports: list[int] = [int(port)]
+        for p in mirror_ports:
+            pi = int(p)
+            if pi > 0 and pi not in self.ports:
+                self.ports.append(pi)
+        self.mirror_ports = tuple(self.ports[1:])
         self.enabled = enabled
         self._sock: Optional[socket.socket] = None
         if self.enabled:
             try:
                 self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                print(f"📡 [Telemetria] Aktywne nadawanie UDP na {self.host}:{self.port}")
+                extra = f" (+ mirror: {list(self.mirror_ports)})" if self.mirror_ports else ""
+                print(f"📡 [Telemetria] Aktywne nadawanie UDP na {self.host}:{self.port}{extra}")
             except Exception as exc:
                 print(f"⚠️ [Telemetria] Błąd tworzenia gniazda UDP: {exc}")
                 self.enabled = False
@@ -101,10 +114,12 @@ class TelemetryPublisher:
         with self._lock:
             payload = dict(self.state)
             payload["timestamp"] = time.time()
-        try:
-            self._sock.sendto(json.dumps(payload).encode("utf-8"), (self.host, self.port))
-        except Exception:
-            pass
+        raw = json.dumps(payload).encode("utf-8")
+        for target_port in self.ports:
+            try:
+                self._sock.sendto(raw, (self.host, target_port))
+            except Exception:
+                pass
 
     def close(self) -> None:
         if self._sock is not None:

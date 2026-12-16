@@ -179,6 +179,7 @@ class TelemetryConfig:
     enabled: bool = True
     host: str = "127.0.0.1"
     port: int = 12112
+    mirror_ports: tuple[int, ...] = ()
 
 
 @dataclass
@@ -273,6 +274,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--log-csv", default=None, help="Zapis metryk klatek do pliku CSV")
     parser.add_argument("--telemetry-host", default=None, help="Host docelowy telemetrii UDP")
     parser.add_argument("--telemetry-port", type=int, default=None, help="Port UDP telemetrii")
+    parser.add_argument(
+        "--telemetry-mirror-port",
+        type=int,
+        action="append",
+        default=None,
+        help="Dodatkowy port UDP do dublowania telemetrii (np. dla osobnego loggera)",
+    )
     parser.add_argument("--no-telemetry", action="store_true", help="Wyłącz nadawanie telemetrii UDP")
     return parser
 
@@ -350,10 +358,18 @@ def load_config(argv: Optional[list[str]] = None) -> ControllerConfig:
     )
 
     tel_enabled = False if args.no_telemetry else bool(t_sec.get("enabled", True))
+    yaml_mirrors = t_sec.get("mirror_ports") or []
+    cli_mirrors = args.telemetry_mirror_port or []
+    merged_mirrors: list[int] = []
+    for mp in list(yaml_mirrors) + list(cli_mirrors):
+        mpi = int(mp)
+        if mpi > 0 and mpi not in merged_mirrors:
+            merged_mirrors.append(mpi)
     telemetry_cfg = TelemetryConfig(
         enabled=tel_enabled,
         host=str(_pick(args.telemetry_host, t_sec, "host", "127.0.0.1")),
         port=int(_pick(args.telemetry_port, t_sec, "port", 12112)),
+        mirror_ports=tuple(merged_mirrors),
     )
 
     action_map = dict(ACTION_TO_GESTURE)
@@ -367,6 +383,16 @@ def load_config(argv: Optional[list[str]] = None) -> ControllerConfig:
     if args.stop_gesture is not None:
         action_map["stop"] = args.stop_gesture
     bindings = build_gesture_bindings(action_map)
+    if models_cfg.mode == "binary":
+        bin_classes = {"closehand", "openhand"}
+        if bindings.land_gesture and bindings.land_gesture not in bin_classes:
+            bindings.warnings.append(
+                f"W trybie 'binary' gest lądowania '{bindings.land_gesture}' nie występuje (dostępne: closehand/openhand)."
+            )
+        if bindings.takeoff_gesture and bindings.takeoff_gesture not in bin_classes:
+            bindings.warnings.append(
+                f"W trybie 'binary' gest startu '{bindings.takeoff_gesture}' nie występuje (dostępne: closehand/openhand)."
+            )
 
     video_path = Path(args.video).expanduser().resolve() if args.video else None
     record_path = Path(args.record).expanduser().resolve() if args.record else None

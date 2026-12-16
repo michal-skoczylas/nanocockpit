@@ -123,7 +123,7 @@ def render_hud(
     hud_line2 = (
         f"OKNO: {decision.window_status} | N={decider.win_size} M={decider.min_frames} "
         f"Conf>={decider.resnet_conf * 100:.0f}% CD={decider.cooldown_s:.1f}s "
-        f"EMG:{em_g}({config.emergency.min_frames}/{decider.win_size}) [{mode_tag}] | {hud_state.fps_ema:.1f} FPS"
+        f"EMG:{em_g}({min(config.emergency.min_frames, decider.win_size)}/{decider.win_size}) [{mode_tag}] | {hud_state.fps_ema:.1f} FPS"
     )
     cv2.putText(vis, hud_line1, (8, 17), cv2.FONT_HERSHEY_SIMPLEX, 0.39, (0, 255, 255), 1, cv2.LINE_AA)
     cv2.putText(vis, hud_line2, (8, 37), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (200, 220, 255), 1, cv2.LINE_AA)
@@ -170,7 +170,7 @@ def handle_keypress(
             decider.clear()
         return False
 
-    if key == ord("l") and backend.is_flying:
+    if key == ord("l") and (backend.is_flying or backend.is_takeoff_requested):
         print("🛑 [Klawiatura] Lądowanie awaryjne klawiszem 'l'")
         backend.request_land(source="keyboard")
         return False

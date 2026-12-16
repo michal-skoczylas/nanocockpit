@@ -20,6 +20,7 @@ class WindowDecision:
     is_tie: bool
     window_status: str
     activated_gesture: Optional[str] = None
+    triggered_gesture: Optional[str] = None
     triggered_action: Optional[str] = None
     is_emergency_trigger: bool = False
     should_extend_hold: bool = False
@@ -187,6 +188,7 @@ class SlidingWindowDecider:
             lock_ok = self.emergency.bypass_post_takeoff_lock or (now >= self.post_takeoff_lock_until)
             if not pause_ok:
                 decision.activated_gesture = f"{land_g}(PAUSED)"
+                decision.triggered_gesture = land_g
                 self.last_activation_time = now
                 self.stats["activations"][land_g] += 1
                 self.clear()
