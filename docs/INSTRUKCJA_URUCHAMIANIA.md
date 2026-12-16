@@ -72,20 +72,22 @@ W katalogu głównym `nanocockpit/` znajduje się nadrzędny launcher w stylu RO
 cd /Users/michalskoczylas/Documents/studia/thesis/nanocockpit
 ```
 
-### 3.1 Pełny tryb laboratoryjny (OptiTrack + Crazyflie + Podgląd Live 3D)
+### 3.1 Pełny tryb laboratoryjny (OptiTrack + Logger CSV + Crazyflie + Podgląd Live 3D)
 ```bash
 python3 launch_flight_system.py
 ```
 Co dzieje się automatycznie:
 1. Startuje `[BRIDGE]` (`live_bridge.py`) i czeka, aż serwer HTTP będzie gotowy.
-2. Otwiera się przeglądarka pod `http://127.0.0.1:8765/?live=1`, od razu przełącza się na zakładkę **Live** i łączy przez WebSocket.
-3. Startuje `[CONTROLLER]` (`gesture_flight_controller.py`) z oknem podglądu kamery drona.
+2. Startuje `[LOGGER]` (`optitrack_flight_logger.py`), który automatycznie zapisuje pełny lot (`100–200 Hz`) do `tools/tracking/flight_logs/flight_session_*.csv`.
+3. Otwiera się przeglądarka pod `http://127.0.0.1:8765/?live=1`, od razu przełącza się na zakładkę **Live** i łączy przez WebSocket.
+4. Startuje `[CONTROLLER]` (`gesture_flight_controller.py`) z oknem podglądu kamery drona oraz automatycznym logiem klatek AI (`tools/tracking/flight_logs/controller_session_*.csv`).
 
-### 3.2 Tryb laboratoryjny + równoczesny zapis logów CSV
+### 3.2 Wyłączanie automatycznego zapisu logów (opcjonalne)
 ```bash
-python3 launch_flight_system.py --with-logger
+python3 launch_flight_system.py --no-logger          # Bez rejestratora CSV OptiTrack
+python3 launch_flight_system.py --no-log-csv         # Bez logu CSV klatek kontrolera
 ```
-Dodatkowo uruchamia `[LOGGER]` (`optitrack_flight_logger.py`), który zapisuje pełny lot (`100–200 Hz`) do `tools/tracking/flight_logs/flight_session_*.csv`.
+Dla zachowania wstecznej zgodności nadal działa też `--with-logger` (np. żeby wymusić logger także w trybie `--sim`).
 
 ### 3.3 Tryb testowy przy biurku (`--sim` — bez drona i bez OptiTracka)
 ```bash
@@ -94,18 +96,19 @@ python3 launch_flight_system.py --sim
 Automatycznie ustawia:
 - `--demo` na `[BRIDGE]` (odtwarza przykładowy lot z `03.12` jako strumień OptiTrack Live),
 - `?live=1&demo_plan=1` w przeglądarce (ładuje pasującą trasę porównawczą i korytarz tolerancji 3D),
-- `--dry-run --webcam` na `[CONTROLLER]` (kamera laptopa + pełna maszyna stanów bez drona).
+- `--dry-run --webcam` na `[CONTROLLER]` (kamera laptopa + pełna maszyna stanów bez drona + auto CSV klatek),
+- bez `[LOGGER]` (można go włączyć przez `--sim --with-logger`).
 
 ### 3.4 Przydatne warianty launchera
 ```bash
 # Tylko podgląd Live + Logger (np. gdy sterujesz z innego terminala lub ręcznie)
-python3 launch_flight_system.py --no-controller --with-logger
+python3 launch_flight_system.py --no-controller
 
 # Motive z osią Y w pionie oraz nadpisanie gestu awaryjnego
 python3 launch_flight_system.py --up-axis y --land-conf 0.50 --land-min-frames 2
 
 # Przekazanie dodatkowych flag prosto do kontrolera (po '--')
-python3 launch_flight_system.py --sim -- --record sesja.mp4 --log-csv okna.csv
+python3 launch_flight_system.py --sim -- --record sesja.mp4 --log-csv moje_okna.csv
 
 # Podgląd wygenerowanych poleceń bez uruchamiania procesów
 python3 launch_flight_system.py --dry-print

@@ -6,12 +6,12 @@ Uruchamia jedną komendą:
   1. [BRIDGE]     Mostek OptiTrack + telemetrii UDP -> WebSocket / HTTP (`live_bridge.py`)
   2. [UI]         DroneTrack Studio w przeglądarce (automatycznie otwarte w trybie Live)
   3. [CONTROLLER] Kontroler lotu Crazyflie sterowany gestami (`gesture_flight_controller.py`)
-  4. [LOGGER]     (opcjonalnie `--with-logger`) Rejestrator CSV lotów OptiTrack
+  4. [LOGGER]     Rejestrator CSV lotów OptiTrack (domyślnie aktywny w trybie lab; wyłącz: `--no-logger`)
 
 Przykłady:
-  python3 launch_flight_system.py                  # Pełny tryb laboratoryjny (OptiTrack + Crazyflie + Live 3D)
-  python3 launch_flight_system.py --with-logger    # Laboratorium + automatyczny zapis logów CSV
-  python3 launch_flight_system.py --sim            # Test przy biurku (Demo OptiTrack + kamerka + --dry-run)
+  python3 launch_flight_system.py                  # Pełny tryb laboratoryjny (OptiTrack + Logger CSV + Crazyflie + Live 3D)
+  python3 launch_flight_system.py --no-logger      # Laboratorium bez rejestratora CSV OptiTrack
+  python3 launch_flight_system.py --sim            # Test przy biurku (Demo OptiTrack + kamerka + --dry-run + auto CSV klatek)
   python3 launch_flight_system.py --dry-print      # Pokaż wygenerowane komendy bez uruchamiania
 """
 
@@ -225,7 +225,8 @@ def _resolve_controller_extra_paths(extra: list[str]) -> list[str]:
 def build_node_specs(args: argparse.Namespace, python_bin: str) -> tuple[list[NodeSpec], str]:
     specs: list[NodeSpec] = []
     use_demo_bridge = bool(args.sim or args.demo_bridge)
-    mirror_logger_port: Optional[int] = (args.telemetry_port + 1) if (args.with_logger and not args.no_bridge) else None
+    enable_logger = (not args.no_logger) and (bool(args.with_logger) or not bool(args.sim))
+    mirror_logger_port: Optional[int] = (args.telemetry_port + 1) if (enable_logger and not args.no_bridge) else None
 
     if not args.no_bridge:
         bridge_cmd = [
@@ -252,7 +253,7 @@ def build_node_specs(args: argparse.Namespace, python_bin: str) -> tuple[list[No
             )
         )
 
-    if args.with_logger:
+    if enable_logger:
         logger_tel_port = mirror_logger_port if mirror_logger_port is not None else args.telemetry_port
         logger_cmd = [
             python_bin,
@@ -286,6 +287,8 @@ def build_node_specs(args: argparse.Namespace, python_bin: str) -> tuple[list[No
             ctrl_cmd.extend(["--config", _resolve_cli_path(args.config)])
         if args.dry_run or args.sim:
             ctrl_cmd.append("--dry-run")
+        if args.no_log_csv:
+            ctrl_cmd.append("--no-log-csv")
         if (args.webcam or args.sim) and not args.video:
             ctrl_cmd.append("--webcam")
         if args.video:
@@ -335,7 +338,9 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     # Tryby ogólne
     p.add_argument("--sim", action="store_true", help="Tryb testowy przy biurku: Bridge --demo + DroneTrack (?demo_plan=1) + Kontroler (--dry-run --webcam)")
     p.add_argument("--demo-bridge", action="store_true", help="Uruchom Live Bridge w trybie --demo (odtwarzanie lotu 03.12)")
-    p.add_argument("--with-logger", action="store_true", help="Uruchom dodatkowo rejestrator CSV optitrack_flight_logger.py")
+    p.add_argument("--with-logger", action="store_true", help="Wymuś uruchomienie rejestratora CSV (domyślnie aktywny poza --sim)")
+    p.add_argument("--no-logger", action="store_true", help="Wyłącz automatyczny rejestrator CSV optitrack_flight_logger.py")
+    p.add_argument("--no-log-csv", action="store_true", help="Wyłącz automatyczny zapis logu CSV klatek kontrolera")
     p.add_argument("--no-browser", action="store_true", help="Nie otwieraj automatycznie przeglądarki")
     p.add_argument("--no-controller", action="store_true", help="Uruchom bez kontrolera gestów (tylko wizualizacja/logger)")
     p.add_argument("--no-bridge", action="store_true", help="Uruchom bez live_bridge.py")

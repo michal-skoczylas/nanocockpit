@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
@@ -12,6 +13,7 @@ import yaml
 
 PKG_DIR = Path(__file__).resolve().parent.parent
 PACKAGE_ROOT = PKG_DIR.parent
+REPO_ROOT = PACKAGE_ROOT.parent.parent.parent
 DEFAULT_CONFIG_PATH = PKG_DIR / "flight_config.yaml"
 CF_CACHE_DIR = PKG_DIR / "cache"
 
@@ -271,7 +273,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--webcam", action="store_true", help="Użyj kamerki laptopa zamiast AI-Deck")
     parser.add_argument("--video", default=None, help="Ścieżka do pliku wideo do testów offline")
     parser.add_argument("--record", default=None, help="Zapis surowego wideo do pliku MP4")
-    parser.add_argument("--log-csv", default=None, help="Zapis metryk klatek do pliku CSV")
+    parser.add_argument("--log-csv", default=None, help="Własna ścieżka zapisu metryk klatek do pliku CSV")
+    parser.add_argument("--no-log-csv", action="store_true", help="Wyłącz automatyczny zapis metryk klatek do CSV")
     parser.add_argument("--telemetry-host", default=None, help="Host docelowy telemetrii UDP")
     parser.add_argument("--telemetry-port", type=int, default=None, help="Port UDP telemetrii")
     parser.add_argument(
@@ -396,7 +399,23 @@ def load_config(argv: Optional[list[str]] = None) -> ControllerConfig:
 
     video_path = Path(args.video).expanduser().resolve() if args.video else None
     record_path = Path(args.record).expanduser().resolve() if args.record else None
-    log_csv_path = Path(args.log_csv).expanduser().resolve() if args.log_csv else None
+
+    log_sec = raw.get("logging") or {}
+    if args.no_log_csv:
+        log_csv_path = None
+    elif args.log_csv:
+        log_csv_path = Path(args.log_csv).expanduser().resolve()
+    elif bool(log_sec.get("auto_csv", True)):
+        log_dir_raw = str(log_sec.get("dir", "tools/tracking/flight_logs"))
+        log_dir_cand = Path(log_dir_raw).expanduser()
+        if log_dir_cand.is_absolute():
+            log_dir = log_dir_cand.resolve()
+        else:
+            base_root = REPO_ROOT if (REPO_ROOT / "tools").exists() else PACKAGE_ROOT
+            log_dir = (base_root / log_dir_cand).resolve()
+        log_csv_path = log_dir / f"controller_session_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+    else:
+        log_csv_path = None
 
     src_label = str(cfg_path) if cfg_path.exists() else "domyślne (brak YAML)"
     return ControllerConfig(

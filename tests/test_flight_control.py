@@ -206,3 +206,44 @@ def test_dry_run_takeoff_label_uses_configured_height():
     backend = DryRunBackend(cfg, tel)
     backend.request_takeoff(source="test", now=1.0)
     assert backend.last_action_label == "Wznoszenie na 75 cm..."
+
+
+def test_auto_csv_logging_enabled_by_default_and_disabled_by_flag():
+    cfg_default = load_config(["--dry-run", "--no-telemetry"])
+    assert cfg_default.log_csv_path is not None
+    assert cfg_default.log_csv_path.parent == (REPO_ROOT / "tools" / "tracking" / "flight_logs").resolve()
+    assert cfg_default.log_csv_path.name.startswith("controller_session_")
+    assert cfg_default.log_csv_path.suffix == ".csv"
+
+    cfg_off = load_config(["--dry-run", "--no-telemetry", "--no-log-csv"])
+    assert cfg_off.log_csv_path is None
+
+
+def test_launch_default_enables_logger_and_respects_no_logger_and_sim():
+    specs_default, _ = launch_flight_system.build_node_specs(
+        launch_flight_system.parse_args([]),
+        sys.executable,
+    )
+    names_default = {s.name: s.cmd for s in specs_default}
+    assert "BRIDGE" in names_default
+    assert "LOGGER" in names_default
+    assert "CONTROLLER" in names_default
+    assert names_default["LOGGER"][names_default["LOGGER"].index("--telemetry-port") + 1] == "12113"
+    assert "--telemetry-mirror-port" in names_default["CONTROLLER"]
+
+    specs_no_log, _ = launch_flight_system.build_node_specs(
+        launch_flight_system.parse_args(["--no-logger", "--no-log-csv"]),
+        sys.executable,
+    )
+    names_no_log = {s.name: s.cmd for s in specs_no_log}
+    assert "LOGGER" not in names_no_log
+    assert "--telemetry-mirror-port" not in names_no_log["CONTROLLER"]
+    assert "--no-log-csv" in names_no_log["CONTROLLER"]
+
+    specs_sim, _ = launch_flight_system.build_node_specs(
+        launch_flight_system.parse_args(["--sim"]),
+        sys.executable,
+    )
+    names_sim = {s.name: s.cmd for s in specs_sim}
+    assert "LOGGER" not in names_sim
+    assert "--no-log-csv" not in names_sim["CONTROLLER"]

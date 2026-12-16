@@ -75,6 +75,7 @@ class FlightControllerApp:
             print(f"   ⚠️ [Konfiguracja gestów]: {warn}")
         if c.telemetry.enabled:
             print(f"   Telemetria UDP: {c.telemetry.host}:{c.telemetry.port}")
+        print(f"   Log CSV klatek: {c.log_csv_path if c.log_csv_path is not None else 'wyłączony (--no-log-csv)'}")
         print("   Klawisze lotu:  [t] Start | [l] Ląduj | [p] Pauza komend | [q/ESC] Wyjście")
         print("   Strojenie okna: [1/2] Conf -/+5% | [3/4] N -/+1 | [5/6] M -/+1 | [7/8] Cooldown -/+0.1s | [9/0] Hold -/+0.1s | [r] Reset")
         print("=" * 74 + "\n")

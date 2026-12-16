@@ -60,3 +60,7 @@ telemetry:
   enabled: true
   host: "127.0.0.1"
   port: 12112
+
+logging:
+  auto_csv: true                     # Automatyczny zapis metryk każdej klatki i gestu (CSV)
+  dir: "tools/tracking/flight_logs"  # Katalog docelowy automatycznych logów (względem root repo)
